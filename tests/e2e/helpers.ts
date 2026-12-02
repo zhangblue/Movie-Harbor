@@ -1,7 +1,8 @@
 import { expect, type APIRequestContext, type Playwright } from "@playwright/test";
 import type { JsonObject, JsonValue } from "@movie-harbor/api-client";
-import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { createMediaInspector } from "./media-inspection.mjs";
 
 export const baseURL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:18080";
 export const adminName = process.env.E2E_ADMIN_NAME ?? "task15-admin";
@@ -15,24 +16,20 @@ if (!configuredMediaHostDir || !isAbsolute(configuredMediaHostDir)) throw new Er
 const configuredDatabaseHostDir = process.env.DATABASE_HOST_DIR;
 if (!configuredDatabaseHostDir || !isAbsolute(configuredDatabaseHostDir)) throw new Error("DATABASE_HOST_DIR must be the runner's absolute isolated database directory");
 export const mediaHostDir = configuredMediaHostDir;
+// 只挂载本轮已校验的媒体目录，避免宿主权限影响真实物理文件断言。
+const mediaInspector = createMediaInspector({ workspaceRoot: process.cwd(), runDir: generated, mediaDir: mediaHostDir });
 
 // 拍摄媒体目录中文件的快照，供上传或删除前后比较物理文件。
-export function snapshotMediaFiles(directory = mediaHostDir): Set<string> {
-  const files = new Set<string>();
-  // 递归遍历非隐藏目录并记录普通文件，供媒体快照使用。
-  function visit(path: string) {
-    if (!existsSync(path)) return;
-    for (const entry of readdirSync(path, { withFileTypes: true })) {
-      if (entry.name.startsWith(".")) continue;
-      const child = join(path, entry.name);
-      if (entry.isDirectory()) visit(child);
-      else if (entry.isFile() && lstatSync(child).isFile()) files.add(child);
-    }
-  }
-  // 递归遍历非隐藏目录并记录普通文件，供媒体快照使用。
-  visit(directory);
-  return files;
-}
+export function snapshotMediaFiles(): Set<string> { return mediaInspector.snapshot(); }
+
+// 删除后通过同一只读观察边界检查文件，拒绝把 EACCES 误当作删除成功。
+export function mediaFileExists(path: string): boolean { return mediaInspector.snapshot().has(path); }
+
+// 导入后核对容器中受控媒体的实际大小，保持物理文件验收。
+export function mediaFileSize(path: string): number { return mediaInspector.size(path); }
+
+// 容量拒绝测试读取隐藏暂存条目，确认没有遗留上传文件。
+export function incomingMediaFiles(): string[] { return mediaInspector.incoming(); }
 
 // 与操作前快照比较，找出测试中新上传的媒体文件。
 export function uploadedSince(before: Set<string>): string[] {

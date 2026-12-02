@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { readdirSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { AdminApi, createMovieDraftWithMedia, mediaHostDir, snapshotMediaFiles, video, type Movie } from "./helpers";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
+import { AdminApi, createMovieDraftWithMedia, mediaHostDir, snapshotMediaFiles, incomingMediaFiles, video, type Movie } from "./helpers";
 
 // 在隔离服务核对正常上传、空间不足时的数据完整性及隐藏暂存目录。
 test("capacity rejection preserves the original movie video and leaves no partial upload", async ({ playwright }) => {
@@ -20,8 +20,7 @@ test("capacity rejection preserves the original movie video and leaves no partia
     expect(existing.status()).toBe(200);
     expect(await existing.body()).toEqual(fixture.buffer);
     const filesBefore = snapshotMediaFiles();
-    const incoming = resolve(mediaHostDir, ".incoming");
-    const pendingBefore = readdirSync(incoming).sort();
+    const pendingBefore = incomingMediaFiles();
     expect(pendingBefore.filter(name => name.endsWith(".part"))).toEqual([]);
 
     // 最大合法声明只能触发空间拒绝，错误码应先于实际正文长度不符返回。
@@ -37,7 +36,7 @@ test("capacity rejection preserves the original movie video and leaves no partia
     expect(after).toMatchObject({ version: movie.version, video: movie.video });
     expect(await (await admin.request.get(after.video!.url)).body()).toEqual(fixture.buffer);
     expect(snapshotMediaFiles()).toEqual(filesBefore);
-    expect(readdirSync(incoming).sort()).toEqual(pendingBefore);
+    expect(incomingMediaFiles()).toEqual(pendingBefore);
   } finally {
     await admin.dispose();
   }

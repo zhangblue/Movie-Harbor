@@ -27,6 +27,8 @@ npm run build --workspaces
 
 完整 E2E 会为每次运行生成以 `mh-task15-e2e-` 开头的唯一 Compose 项目名，并在被忽略的 `tests/e2e/.generated/runs/` 下创建带所有权标记的唯一运行目录。该目录内的 PostgreSQL 与媒体子目录会被显式传给 Compose 和 Playwright；验证生命周期与持久化后，runner 先正常停止该轮服务，再用只挂载这两个已验证 bind 目录的临时 root 容器清空容器属主文件。该步骤成功后才会 down 精确项目，并由宿主重新验证所有权标记和路径后删除已清空的本轮目录。测试不会读取或修改生产默认的 `data/postgres` 和 `data/media`；若容器内清理失败，runner 会保留已停止的项目与目录并明确报错，不会尝试宿主权限兜底。
 
+Playwright 在收集阶段读取测试目录的忽略规则，跳过 `.generated/`。测试中的媒体列表、文件大小与暂存条目通过固定 UID `10001:10001` 的只读隔离容器观察，保留 API 专属目录权限；读取失败会使断言失败。导出往返用例通过已认证 API 下载本轮的小型媒体夹具，再由宿主 CLI 导入。
+
 ```bash
 npx playwright install chromium
 npm run test:e2e

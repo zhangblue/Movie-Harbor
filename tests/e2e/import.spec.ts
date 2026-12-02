@@ -1,10 +1,9 @@
 import { expect, test } from "@playwright/test";
-import type { JsonValue } from "@movie-harbor/api-client";
 import { spawn } from "node:child_process";
 import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-import { AdminApi, adminName, baseURL, initialPassword, poster, mediaHostDir, createMovieDraftWithMedia, createSeriesDraftWithMedia, type Genre, type Movie, type Series } from "./helpers";
+import { dirname, resolve } from "node:path";
+import { AdminApi, adminName, baseURL, initialPassword, poster, mediaFileSize, createMovieDraftWithMedia, createSeriesDraftWithMedia, type Genre, type Movie, type Series } from "./helpers";
 
 // 描述导入后读取的共同元数据，供电影和剧集断言使用。
 type Metadata = { synopsis: string; year: number | null; genres: Genre[]; duration_seconds: number | null };
@@ -87,7 +86,7 @@ test("CLI imports media and hierarchy as drafts, resumes without duplicates, and
     expect(episodes[1]).toMatchObject({ name: "Second season episode", number: 3, duration_seconds: 367, status: "draft" });
     const paths = [movie.poster!.local_path, movie.video!.local_path, series.poster!.local_path, ...episodes.map((episode) => episode.video!.local_path)];
     expect(new Set(paths).size).toBe(5);
-    for (const path of paths) expect((await stat(resolve(process.env.MEDIA_HOST_DIR!, path.slice("/media/".length)))).size).toBeGreaterThan(0);
+    for (const path of paths) expect(mediaFileSize(path)).toBeGreaterThan(0);
     const second = await runImport(jsonPath, mediaRoot);
     expect(second.code, second.output).toBe(0);
     expect(second.output).toContain("completed=0 resumed=0 skipped=0 failed=0");
@@ -125,7 +124,7 @@ test("export and CLI import preserve public and private movies and whole series"
     }
     const exported = await (await api.request.get("/api/admin/contents/export")).json();
     // 描述导出电影或剧集的隐私字段，供往返导入断言使用。
-    type ExportItem = { name: string; is_private: boolean; episodes?: JsonValue[] };
+    type ExportItem = { name: string; is_private: boolean; poster_path: string | null; video_path?: string | null; episodes?: Array<{ video_path: string | null }> };
     for (const kind of ["movies", "series"] as const) {
       exported[kind] = exported[kind].filter((item: ExportItem) => item.name.startsWith(prefix));
       expect(exported[kind]).toHaveLength(2);
@@ -138,7 +137,21 @@ test("export and CLI import preserve public and private movies and whole series"
     for (const item of exported.series as ExportItem[]) for (const episode of item.episodes!) expect(episode).not.toHaveProperty("is_private");
     const source = resolve(process.env.E2E_RUN_DIR!, `scope-${randomUUID()}.json`);
     await writeFile(source, JSON.stringify(exported));
-    const imported = await runImport(source, mediaHostDir);
+    // 导出往返使用管理员下载的本轮小型测试媒体作为输入，不让宿主 CLI 读取 API 私有目录。
+    const mediaRoot = resolve(process.env.E2E_RUN_DIR!, `scope-media-${randomUUID()}`);
+    const paths = new Set<string>();
+    for (const kind of ["movies", "series"] as const) for (const item of exported[kind] as ExportItem[]) {
+      for (const path of [item.poster_path, item.video_path, ...(item.episodes ?? []).map(episode => episode.video_path)]) if (path) paths.add(path);
+    }
+    for (const path of paths) {
+      expect(path).toMatch(/^\/media\/(poster|video)\/[a-f0-9]{2}\/[a-f0-9]{32}\.(jpg|png|webp|mp4|webm|ogv)$/);
+      const target = resolve(mediaRoot, path.slice("/media/".length));
+      await mkdir(dirname(target), { recursive: true });
+      const response = await api.request.get(path);
+      expect(response.status()).toBe(200);
+      await writeFile(target, await response.body());
+    }
+    const imported = await runImport(source, mediaRoot);
     expect(imported.code, imported.output).toBe(0);
     expect(imported.output).toContain("completed=4");
     const checkpoint = JSON.parse(await readFile(`${source}.movie-harbor-import-progress.json`, "utf8")) as Checkpoint;

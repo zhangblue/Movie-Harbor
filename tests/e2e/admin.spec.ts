@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { existsSync } from "node:fs";
-import { AdminApi, ViewerApi, adminName, baseURL, changedPassword, createPublishableMovie, createPublishableSeries, initialPassword, poster, saveState, snapshotMediaFiles, uploadedSince, video, type Genre, type Movie, type Series, type ViewerUser } from "./helpers";
+import { AdminApi, ViewerApi, adminName, baseURL, changedPassword, createPublishableMovie, createPublishableSeries, initialPassword, poster, saveState, snapshotMediaFiles, mediaFileExists, uploadedSince, video, type Genre, type Movie, type Series, type ViewerUser } from "./helpers";
 
 // 验证匿名请求不能读取系统事实，管理员页面只展示卷、版本、统计和备份边界。
 test("system overview is administrator-only and exposes no operational write actions", async ({ page, request }) => {
@@ -228,7 +227,7 @@ test("empty deployment initializes the admin and a movie completes its lifecycle
   await expect(page.getByText("内容及其媒体文件已删除")).toBeVisible();
   for (const path of [...moviePosterFiles, ...movieVideoFiles]) {
     // 轮询上传文件消失，确认内容删除后物理媒体也被清理。
-    await expect.poll(() => existsSync(path)).toBe(false);
+    await expect.poll(() => mediaFileExists(path)).toBe(false);
   }
   expect((await request.get(`/api/catalog/movies/${movie.id}`)).status()).toBe(404);
 
