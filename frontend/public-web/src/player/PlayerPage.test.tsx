@@ -271,11 +271,12 @@ it("shows explicit readiness and playback error messages", async () => {
   serve(() => json(movie));
   render(<App />);
   const video = await screen.findByTestId<HTMLVideoElement>("native-video");
-  expect(screen.getByRole("status")).toHaveTextContent("正在检查浏览器是否可以播放此视频");
+  expect(screen.getByRole("status")).toHaveTextContent("正在加载视频");
   fireEvent.canPlay(video);
   expect(screen.getByRole("status")).toHaveTextContent("视频已可以播放");
   fireEvent.error(video);
-  expect(screen.getByRole("alert")).toHaveTextContent("浏览器无法播放此视频格式");
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法播放此视频，请重试");
+  expect(screen.getByRole("button", { name: "重新加载视频" })).toBeEnabled();
 });
 
 // 验证续播链接恢复该账号的位置，自动播放被拒绝仍能手动播放。

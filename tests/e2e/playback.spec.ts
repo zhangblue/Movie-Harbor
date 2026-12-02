@@ -1,6 +1,51 @@
 import { expect, test } from "@playwright/test";
 import { request as rawRequest } from "node:http";
-import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createSeriesDraftWithMedia, video, type Movie, type Series } from "./helpers";
+import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createPublishableSeries, createSeriesDraftWithMedia, video, type Movie, type Series } from "./helpers";
+
+// 模拟真实媒体服务短暂失败，页面应解释中文原因，并在人工重载后重新播放。
+for (const kind of ["movie", "episode"] as const) {
+// 两种内容使用同一恢复机制，浏览器必须验证实际媒体请求而非仅模拟事件。
+test(`${kind} player explains a temporary media failure in Chinese and recovers after manual reload`, async ({ page, playwright }) => {
+  const api = await AdminApi.login(playwright);
+  try {
+    let source: string;
+    let playbackPath: string;
+    if (kind === "movie") {
+      const movie = await createPublishableMovie(api, `Recoverable Movie ${Date.now()}`);
+      source = movie.video!.url; playbackPath = `/movies/${movie.id}/play`;
+    } else {
+      const series = await createPublishableSeries(api, `Recoverable Series ${Date.now()}`);
+      const episode = series.seasons[0].episodes[0];
+      source = episode.video!.url; playbackPath = `/series/${series.id}/play/${episode.id}`;
+    }
+    let failing = true;
+    // 同时控制原生视频请求和只读 HEAD 探测，避免把服务器失败伪装成格式问题。
+    await page.route(`**${source}`, route => failing ? route.fulfill({ status: 503, body: "" }) : route.continue());
+    await page.goto(playbackPath);
+    await expect(page.getByRole("alert")).toHaveText("视频服务暂时不可用，请稍后重试。");
+    failing = false;
+    await page.getByRole("button", { name: "重新加载视频" }).click();
+    await expect(page.getByRole("status")).toHaveText("视频已重新加载，点击播放继续。");
+    const element = page.getByTestId("native-video");
+    expect(await element.evaluate((video: HTMLVideoElement) => video.paused)).toBe(true);
+    // 用户手动播放后验证真实时间推进，不能只检查提示是否变化。
+    await element.evaluate(async (video: HTMLVideoElement) => { video.muted = true; await video.play(); });
+    await expect.poll(() => element.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  } finally { await api.dispose(); }
+});
+}
+
+// 不可访问的视频不显示是否私密、已归档或真实丢失，保留安全的中文原因。
+test("player shows a safe Chinese reason when a published video becomes unavailable", async ({ page, playwright }) => {
+  const api = await AdminApi.login(playwright);
+  try {
+    const movie = await createPublishableMovie(api, `Unavailable Movie ${Date.now()}`);
+    await page.route(`**${movie.video!.url}`, route => route.fulfill({ status: 404, body: "" }));
+    await page.goto(`/movies/${movie.id}/play`);
+    await expect(page.getByRole("alert")).toHaveText("视频不存在或暂时无法访问，请返回详情确认。");
+    await expect(page.getByRole("button", { name: "重新加载视频" })).toBeEnabled();
+  } finally { await api.dispose(); }
+});
 
 // 验证媒体分段请求和公开播放器使用的媒体地址。
 test("media supports byte ranges and the public player uses the media URL", async ({ page, playwright, request }) => {

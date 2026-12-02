@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { completeProgress, clearProgress, getProgress, saveProgress, type PlaybackContentKey } from "./progressStore";
 import { useViewer } from "../auth/ViewerContext";
+import { usePlaybackRecovery } from "./usePlaybackRecovery";
 
 // 由电影或剧集播放页渲染视频，协调播放状态与本地进度。
 export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume, onComplete }: {
@@ -12,25 +13,57 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
   resume?: boolean;
   onComplete?: () => void;
 }) {
-  const { syncProgress } = useViewer();
+  const { syncProgress, authenticated, validate } = useViewer();
   const videoRef = useRef<HTMLVideoElement>(null);
   const lastSavedAt = useRef(Date.now());
   const savedProgress = useRef(getProgress(contentKey, undefined, viewerId));
   const canPersist = useRef(savedProgress.current === null);
   const autoplayPending = useRef(Boolean(viewerId && resume && savedProgress.current));
-  const completed = useRef(false);
+  const completed = useRef(savedProgress.current?.completed ?? false);
+  const lastPosition = useRef(savedProgress.current?.position ?? 0);
+  const lastDuration = useRef(savedProgress.current?.duration ?? 0);
+  const restorePosition = useRef<number | null>(null);
+  const recovery = usePlaybackRecovery(src, videoRef, authenticated, validate);
   const [resumeChoice, setResumeChoice] = useState<"pending" | "continue" | "start">(
     savedProgress.current ? (viewerId && resume ? "continue" : "pending") : "start",
   );
-  const [playbackState, setPlaybackState] = useState<"checking" | "ready" | "error">("checking");
+
+  // 播放时间有效且未处于重载归零阶段时记录位置，供故障后精确恢复。
+  const rememberPosition = (video = videoRef.current) => {
+    if (video && canPersist.current && !recovery.blocksProgress.current && restorePosition.current === null
+      && !(video.error && video.currentTime === 0 && lastPosition.current > 0)
+      && Number.isFinite(video.currentTime) && video.currentTime >= 0 && Number.isFinite(video.duration) && video.duration > 0) {
+      lastPosition.current = Math.min(video.currentTime, video.duration);
+      lastDuration.current = video.duration;
+    }
+  };
+
+  // 只在允许保存的阶段统一持久化有效位置，随后尽力同步；同步失败不影响播放恢复。
+  const persistPosition = (position: number, duration: number) => {
+    if (!canPersist.current || completed.current || recovery.blocksProgress.current || restorePosition.current !== null) return;
+    const savedAt = saveProgress(contentKey, position, duration, undefined, viewerId, seriesId);
+    if (savedAt !== null && viewerId) void syncProgress();
+    lastSavedAt.current = Date.now();
+  };
 
   // 在播放暂停、定期更新或离页时保存进度；用户尚未选择恢复方式时保留旧记录。
   const persist = (video = videoRef.current) => {
-    if (!canPersist.current || completed.current) return;
     if (!video) return;
-    const savedAt = saveProgress(contentKey, video.currentTime, video.duration, undefined, viewerId, seriesId);
-    if (savedAt !== null && viewerId) void syncProgress();
-    lastSavedAt.current = Date.now();
+    if (video.error && video.currentTime === 0 && lastPosition.current > 0) return;
+    persistPosition(video.currentTime, video.duration);
+  };
+
+  // 出错或重载前保留最后有效位置；媒体错误已将时间清零时不能覆盖之前确认的位置。
+  const captureRecoveryPosition = () => {
+    const video = videoRef.current;
+    if (video && (video.currentTime > 0 || lastPosition.current === 0)) { rememberPosition(video); persist(video); }
+    else if (lastPosition.current > 0 && lastDuration.current > 0) persistPosition(lastPosition.current, lastDuration.current);
+  };
+
+  // 手动重试先保存位置，再交给恢复流程复核权限；真正 load 前才登记待恢复位置。
+  const retryPlayback = () => {
+    captureRecoveryPosition();
+    recovery.retry(() => { restorePosition.current = lastPosition.current; autoplayPending.current = false; });
   };
 
   // 在元数据可用且选择继续播放时恢复保存位置，并限制在视频时长内。
@@ -61,6 +94,10 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
   // 用户选择从头播放时清除旧进度并将播放位置归零。
   const chooseStart = () => {
     canPersist.current = true;
+    completed.current = false;
+    lastPosition.current = 0;
+    // 重载尚在等待元数据时也同步更新待恢复位置，后到事件必须服从用户最新选择。
+    if (restorePosition.current !== null) restorePosition.current = 0;
     clearProgress(contentKey, undefined, viewerId);
     if (viewerId) void syncProgress();
     savedProgress.current = null;
@@ -85,6 +122,19 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
       preload="metadata"
       src={src}
       onLoadedMetadata={(event) => {
+        // 重载元数据就绪后先恢复故障前位置，等待原生播放按钮，不触发自动播放。
+        if (restorePosition.current !== null) {
+          const video = event.currentTarget;
+          if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+          if (resumeChoice !== "pending") {
+            video.currentTime = Math.max(0, Math.min(restorePosition.current, video.duration));
+            // 续播链接已代表明确的继续选择；首次加载失败后改为手动播放也必须重新允许保存。
+            canPersist.current = true;
+          }
+          restorePosition.current = null;
+          recovery.restored();
+          return;
+        }
         // 元数据给出真实时长后才恢复位置；用户未选择继续时保留默认播放起点。
         if (resumeChoice !== "continue" || !savedProgress.current) return;
         restoreSavedPosition(event.currentTarget);
@@ -96,24 +146,31 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
         }
       }}
       onTimeUpdate={() => {
+        rememberPosition();
         // 播放过程中最多每五秒写一次本地进度，暂停和离页仍由各自事件立即保存。
         if (Date.now() - lastSavedAt.current >= 5_000) persist();
       }}
-      onPause={() => persist()}
+      onPause={() => { rememberPosition(); persist(); }}
       onPlay={() => { completed.current = false; }}
       onEnded={(event) => {
+        // 重载尚未恢复的位置和错误事件不能制造虚假的“已看完”记录。
+        if (recovery.blocksProgress.current || restorePosition.current !== null || !canPersist.current || event.currentTarget.error) return;
         // 只有浏览器确认 ended 时标记完成；随后让剧集页把游标推进到下一集。
         completed.current = true;
         completeProgress(contentKey, event.currentTarget.currentTime, event.currentTarget.duration, undefined, viewerId, seriesId);
         if (viewerId) void syncProgress();
         onComplete?.();
       }}
-      onCanPlay={() => setPlaybackState("ready")}
-      onError={() => setPlaybackState("error")}
+      onCanPlay={() => recovery.ready()}
+      onPlaying={() => recovery.ready(true)}
+      onWaiting={() => recovery.waiting()}
+      onStalled={() => recovery.waiting()}
+      onError={(event) => { captureRecoveryPosition(); recovery.fail(event.currentTarget.error?.code); }}
     />
-    {playbackState === "error"
-      ? <p className="playback-message playback-error" role="alert">浏览器无法播放此视频格式。请联系管理员上传浏览器可直接播放的视频。</p>
-      : <p className="playback-message" role="status">{playbackState === "ready" ? "视频已可以播放" : "正在检查浏览器是否可以播放此视频"}</p>}
+    <div className="playback-feedback" aria-busy={recovery.busy}>
+      <p className={`playback-message${recovery.error ? " playback-error" : ""}`} role={recovery.error ? "alert" : "status"}>{recovery.message}</p>
+      {recovery.canRetry && <button type="button" className="pill" disabled={recovery.busy} onClick={retryPlayback}>重新加载视频</button>}
+    </div>
     {resumeChoice === "pending" && <section className="resume-prompt" role="dialog" aria-label="选择播放位置">
       <p>检测到本浏览器保存的观看进度。</p>
       <div className="player-actions">

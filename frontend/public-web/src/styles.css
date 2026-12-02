@@ -100,6 +100,9 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 .video-player video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: var(--mh-radius-lg); background: #05070a; }
 .playback-message { min-height: 1.4em; margin: 9px 0 18px; color: var(--mh-color-text-muted); font-size: .88rem; }
 .playback-error { color: #ffb4b4; }
+.playback-feedback { margin: 9px 0 18px; }
+.playback-feedback .playback-message { margin: 0; overflow-wrap: anywhere; }
+.playback-feedback .pill { margin-top: 10px; white-space: normal; }
 .resume-prompt { margin: 14px 0 22px; padding: 18px; border: 1px solid var(--mh-color-border-strong); border-radius: var(--mh-radius-lg); background: var(--mh-color-surface); }
 .resume-prompt p { margin: 0 0 14px; }
 .player-actions, .episode-navigation { display: flex; gap: 10px; }
