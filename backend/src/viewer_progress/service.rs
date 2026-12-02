@@ -372,9 +372,10 @@ pub async fn snapshot<C: ConnectionTrait>(
         .await?
     {
         if playable_episode(db, cursor.episode_id).await? == Some(cursor.series_id)
-            && !latest_series_removal(db, viewer_id, cursor.series_id)
+            // 没有移除记录或游标严格晚于移除时才可见，等价表达同时兼容 CI 的 Clippy。
+            && latest_series_removal(db, viewer_id, cursor.series_id)
                 .await?
-                .is_some_and(|removed_at| removed_at >= cursor.client_updated_at)
+                .is_none_or(|removed_at| removed_at < cursor.client_updated_at)
         {
             snapshot.cursors.push(CursorRecord {
                 series_id: cursor.series_id,

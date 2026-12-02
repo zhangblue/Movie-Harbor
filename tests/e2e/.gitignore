@@ -1,0 +1,2 @@
+# 容器以专用 UID 持有运行数据，Playwright 必须在递归读取之前跳过整个目录。
+.generated/

@@ -5,6 +5,8 @@ const baseURL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:18080";
 // 固定单 worker 和项目依赖顺序，让跨阶段数据与服务重启测试按预期执行。
 export default defineConfig({
   testDir: "tests/e2e",
+  // 显式 testDir 默认不读取忽略规则；在目录遍历前跳过容器专属的媒体与数据库目录。
+  respectGitIgnore: true,
   fullyParallel: false,
   workers: 1,
   timeout: 60_000,
