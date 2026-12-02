@@ -1,0 +1,130 @@
+name: 自动化检查
+
+# 提交、PR 和手动执行使用同一组检查，确保合并前可以复现验证结果。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 检查只需读取仓库；第三方 PR 也不需要生产凭据或写入权限。
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  frontend-tools:
+    name: 前端、MCP 与工具契约
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mcp/package-lock.json
+      - name: 校验工作流语法与表达式
+        # 只读挂载仓库；校验失败立即中止，防止提交无法执行的工作流。
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -shellcheck=""
+      - name: 按锁文件安装依赖
+        run: |
+          npm ci
+          npm ci --prefix mcp
+      - name: 根契约、发布工具与 E2E 安全规则
+        # 限制并发文件数，避免小型 runner 同时启动大量构建与信号测试子进程。
+        run: node --test --test-concurrency=2 tests/*.test.mjs tests/e2e/run-safety.test.mjs
+      - name: 前端与共享包测试
+        run: npm test --workspaces
+      - name: 前端与共享包构建
+        run: npm run build --workspaces
+      - name: MCP 测试
+        run: npm run test:mcp
+      - name: MCP 构建
+        run: npm run build:mcp
+
+  backend:
+    name: Rust 与 PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      # 每个 job 使用临时数据库，所有事务、迁移和约束测试真实执行。
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: movie_harbor_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d movie_harbor_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55432/movie_harbor_test
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          persist-credentials: false
+      - name: 安装与后端镜像一致的 Rust 工具链
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.91.0
+      - name: Rust 格式
+        run: cargo fmt --all -- --check
+      - name: Rust 静态检查
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Rust 全量测试
+        # 密码测试包含昂贵哈希和锁等待断言；按用例串行，保留用例内部的并发验证。
+        run: cargo test --locked --workspace -- --test-threads=1
+
+  e2e:
+    name: 隔离 Compose 与浏览器验收
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mcp/package-lock.json
+      - name: 安装测试依赖
+        run: |
+          npm ci
+          npm ci --prefix mcp
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          npx playwright install --with-deps chromium
+      - name: 完整 E2E 与重启持久化验收
+        # 复用现有 runner 的独立项目、目录和清理流程，保持生产数据边界。
+        run: npm run test:e2e
+      - name: 保存失败时的浏览器诊断
+        if: failure()
+        uses: actions/upload-artifact@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          name: e2e-diagnostics
+          # 只收集浏览器报告；隔离运行目录含测试凭据，不作为附件上传。
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
