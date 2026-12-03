@@ -50,12 +50,18 @@ const print = (value) => console.log(JSON.stringify(value));
 if (args[0] === "run" && args[1] === "list") print([{ databaseId: 23, status: env.TEST_CI_STATUS || "completed" }]);
 else if (args[0] === "run" && args[1] === "watch") process.exit(0);
 else if (args[0] === "run" && args[1] === "view") print(JSON.parse(env.TEST_CI));
-else if (args[0] === "api" && args[1].includes("releases?")) print([state ? [state] : []]);
+else if (args[0] === "api" && args[1].includes("releases?")) {
+  if (fs.existsSync(env.TEST_STATE + ".pending")) {
+    fs.unlinkSync(env.TEST_STATE + ".pending");
+    print([[]]);
+  } else print([state ? [state] : []]);
+}
 else if (args[0] === "release" && args[1] === "create") {
   if (!args.includes("--draft") || !args.includes("--verify-tag")) process.exit(17);
   const notes = args[args.indexOf("--notes-file") + 1];
   const body = fs.readFileSync(notes === "-" ? 0 : notes, "utf8");
   save({ id: 5, draft: true, tag_name: args[2], body, assets: [] });
+  if (env.TEST_DELAY_DRAFT_LIST === "1") fs.writeFileSync(env.TEST_STATE + ".pending", "");
 } else if (args[0] === "release" && args[1] === "upload") {
   if (!state?.draft || args.includes("--clobber")) process.exit(18);
   const assets = args.slice(3).map((file) => ({
@@ -162,4 +168,14 @@ test("rejects incomplete packages, published releases and mismatched uploaded di
   await writeFile(f.state, "null");
   assert.notEqual(f.release(args, { TEST_CORRUPT_UPLOAD: "1" }).status, 0);
   assert.notEqual(f.release(args).status, 0);
+});
+
+// 草稿创建成功后可能晚于列表同步，短暂缺失时等待原草稿出现再上传。
+test("waits for a newly created draft to become visible without creating it twice", async (t) => {
+  const f = await fixture(t);
+  const result = f.release(["draft", "v0.10", f.sha, f.artifacts], { TEST_DELAY_DRAFT_LIST: "1" });
+  assert.equal(result.status, 0, result.stderr);
+  const requests = (await readFile(f.log, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(requests.filter(([group, verb]) => group === "release" && verb === "create").length, 1);
+  assert.equal(JSON.parse(await readFile(f.state, "utf8")).assets.length, 4);
 });
