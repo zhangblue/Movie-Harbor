@@ -9,12 +9,12 @@ import { getProgress, markProgressRemoved, saveProgress } from "../player/progre
 const episode = {
   kind: "episode", id: "episode-1", name: "回声", series_id: "series-1", series_name: "航线",
   season_number: 2, episode_number: 4, position_seconds: 99.9, duration_seconds: 100,
-  poster_url: "/media/poster/series.webp", year: null,
+  poster_url: "/media/poster/series.webp", year: null, is_private: true,
   updated_at: new Date(2026, 11, 3, 0, 1).toISOString(),
 };
 const movie = {
   kind: "movie", id: "movie-1", name: "远方来信", position_seconds: 0.5, duration_seconds: 100,
-  poster_url: null, year: 2025,
+  poster_url: null, year: 2025, is_private: false,
   updated_at: new Date(2026, 11, 2, 23, 59).toISOString(),
 };
 
@@ -37,6 +37,9 @@ function server(options: { anonymous?: boolean; completed?: boolean; delayed?: P
         const page = Number(url.searchParams.get("page"));
         historyRequested = true;
         if (page === 2 && options.failRequests && ++appendAttempt === 1) return json({}, 503);
+        const query = url.searchParams.get("q");
+        if (query === "航线") return json({ page, size: 20, total: 1, items: page === 1 ? [episode] : [] });
+        if (query) return json({ page, size: 20, total: 0, items: [] });
         return options.delayed ?? json({ page, size: 20, total: 21, items: page === 1 ? [movie, episode] : [movie] });
       }
       case "/api/viewer/progress/merge": return json({ progress: [], cursors: [], results: [] });
@@ -83,10 +86,30 @@ it("shows one newest-first grid and merges repeated entries across pages", async
   expect(screen.queryByRole("heading", { name: /^2026-/ })).not.toBeInTheDocument();
   expect(within(grid).getByText("已观看 99%")).toBeInTheDocument();
   expect(within(grid).getByText("已观看 <1%")).toBeInTheDocument();
+  expect(within(cards[0]).getByText("私密")).toHaveClass("privacy-badge");
+  expect(within(cards[1]).queryByText("私密")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "加载更多" })).not.toBeInTheDocument());
   expect(screen.getAllByText("远方来信")).toHaveLength(1);
   expect(within(grid).getAllByRole("button")).toHaveLength(2);
+});
+
+// 验证搜索从第一页读取匹配项，清空后恢复完整列表，并区分无匹配结果。
+it("searches history by title and resets pagination", async () => {
+  server();
+  window.history.replaceState(null, "", "/history");
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "加载更多" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "加载更多" })).not.toBeInTheDocument());
+  const search = screen.getByRole("searchbox", { name: "影片名称" });
+  fireEvent.change(search, { target: { value: " 航线 " } });
+  await waitFor(() => expect(screen.queryByRole("button", { name: /远方来信/ })).not.toBeInTheDocument());
+  expect(await screen.findByRole("button", { name: /航线/ })).toBeEnabled();
+  fireEvent.change(search, { target: { value: "不存在" } });
+  expect(await screen.findByText("没有找到匹配的观看记录")).toBeVisible();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(await screen.findByRole("button", { name: /远方来信/ })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "加载更多" })).toBeEnabled();
 });
 
 // 验证日期与进度同在海报内，日期采用设备本地时间，缺图时两者仍可见。
@@ -109,7 +132,9 @@ it("shows the local watch date and progress on the poster frame", async () => {
   expect(movieCard.querySelector(".poster-blank")).toBeInTheDocument();
   expect(within(movieCard).getByText("2026-12-02", { exact: true })).toBeVisible();
   expect(within(movieCard).getByText("电影 · 2025")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("link", { name: "返回首页" }));
+  const back = screen.getByRole("link", { name: "返回首页" });
+  expect(back).toHaveTextContent(/^← 返回首页$/);
+  fireEvent.click(back);
   expect(location.pathname).toBe("/");
 });
 

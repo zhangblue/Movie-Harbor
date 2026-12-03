@@ -2,6 +2,36 @@ import { expect, test } from "@playwright/test";
 import { request as rawRequest } from "node:http";
 import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createPublishableSeries, createSeriesDraftWithMedia, video, type Movie, type Series } from "./helpers";
 
+// 验证详情和播放页在窄屏上仍把返回链接排在标题右侧，并保留原有导航目的地。
+test("detail and playback place the back link right of the title", async ({ page, playwright }) => {
+  const admin = await AdminApi.login(playwright);
+  try {
+    const movie = await createPublishableMovie(admin, `Back navigation movie ${Date.now()}`);
+    const series = await createPublishableSeries(admin, `Back navigation series ${Date.now()}`);
+    const episode = series.seasons[0].episodes[0];
+    await page.setViewportSize({ width: 320, height: 780 });
+    for (const [details, playback, playbackBack] of [
+      [`/movies/${movie.id}`, `/movies/${movie.id}/play`, "返回电影详情"],
+      [`/series/${series.id}`, `/series/${series.id}/play/${episode.id}`, "返回剧集详情"],
+    ]) {
+      await page.goto(playback);
+      for (const [label, destination] of [[playbackBack, details], ["返回首页", "/"]]) {
+        const title = page.getByRole("heading", { level: 1 });
+        const back = page.getByRole("link", { name: label, exact: true });
+        await expect(back).toHaveCSS("border-radius", "999px");
+        const titleBox = (await title.boundingBox())!;
+        const backBox = (await back.boundingBox())!;
+        expect(backBox.x).toBeGreaterThanOrEqual(titleBox.x + titleBox.width);
+        expect(backBox.x + backBox.width).toBeLessThanOrEqual(320);
+        await back.click();
+        await expect(page).toHaveURL(baseURL + destination);
+      }
+    }
+  } finally {
+    await admin.dispose();
+  }
+});
+
 // 用两个独立浏览器会话验证不同日期的同步记录共用最近观看网格，并能恢复单集播放位置。
 test("viewer watch history resumes the synced episode across devices", async ({ browser, playwright }) => {
   const admin = await AdminApi.login(playwright);
@@ -12,6 +42,8 @@ test("viewer watch history resumes the synced episode across devices", async ({ 
     const user = await admin.createUser(`history-viewer-${Date.now()}`, password);
     const movie = await createPublishableMovie(admin, `History Movie ${Date.now()}`);
     const series = await createPublishableSeries(admin, `History Series ${Date.now()}`);
+    // 验证单集继承整剧的私密标记，同时已登录用户仍能加载海报和续播。
+    await admin.setPrivacy("series", series, true);
     const episode = series.seasons[0].episodes[0];
     for (const context of [first, second]) {
       expect((await context.request.post(`${baseURL}/api/viewer/login`, { data: { username: user.username, password } })).ok()).toBe(true);
@@ -56,6 +88,7 @@ test("viewer watch history resumes the synced episode across devices", async ({ 
     const movieEntry = grid.getByRole("button", { name: new RegExp(movie.name) });
     await expect(movieEntry.getByRole("img", { name: `${movie.name}海报` })).toHaveAttribute("src", movie.poster!.url);
     await expect(movieEntry.getByText("已观看 20%", { exact: true })).toBeVisible();
+    await expect(movieEntry.locator(".privacy-badge")).toHaveCount(0);
     await expect(movieEntry.locator(".mh-poster-card__frame").getByText(yesterday.slice(0, 10), { exact: true })).toBeVisible();
     const entry = grid.getByRole("button", { name: new RegExp(series.name) });
     const frame = entry.locator(".mh-poster-card__frame");
@@ -64,20 +97,34 @@ test("viewer watch history resumes the synced episode across devices", async ({ 
     await expect.poll(() => poster.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     const progressBadge = frame.getByText(`已观看 ${percent}%`, { exact: true });
     const watchDate = frame.getByText(saved.updated_at.slice(0, 10), { exact: true });
+    const privacyBadge = frame.locator(".privacy-badge");
+    await expect(privacyBadge).toBeVisible();
+    await expect(privacyBadge).toHaveText(/私密$/);
     await expect(progressBadge).toBeVisible();
     await expect(watchDate).toBeVisible();
-    // 验证日期与观看百分比分别位于海报的左上和右下。
+    // 验证日期在左下、进度在右下，私密标记沿用首页的右上角位置。
     const bounds = (await frame.boundingBox())!;
     const badge = (await progressBadge.boundingBox())!;
     const dateBadge = (await watchDate.boundingBox())!;
     expect(dateBadge.x - bounds.x).toBeCloseTo(9, 0);
-    expect(dateBadge.y - bounds.y).toBeCloseTo(9, 0);
+    expect(bounds.y + bounds.height - (dateBadge.y + dateBadge.height)).toBeCloseTo(9, 0);
     expect(bounds.x + bounds.width - (badge.x + badge.width)).toBeCloseTo(9, 0);
     expect(bounds.y + bounds.height - (badge.y + badge.height)).toBeCloseTo(9, 0);
     // 窄屏沿用两列，季集与单集名允许换行并保持完整可读。
     await history.setViewportSize({ width: 320, height: 780 });
+    const narrowDate = (await watchDate.boundingBox())!;
+    const narrowProgress = (await progressBadge.boundingBox())!;
+    expect(narrowProgress.x).toBeGreaterThanOrEqual(narrowDate.x + narrowDate.width);
+    const narrowPrivacy = (await privacyBadge.boundingBox())!;
+    expect(narrowPrivacy.y + narrowPrivacy.height).toBeLessThan(narrowDate.y);
     const detailsFit = await entry.locator(".mh-poster-card__meta").evaluate((label) => label.scrollWidth <= label.clientWidth);
     expect(detailsFit).toBe(true);
+    // 用真实 API 查询所属片名，然后清除关键词恢复完整历史。
+    await history.getByRole("searchbox", { name: "影片名称" }).fill("history series");
+    await expect(grid.getByRole("button")).toHaveCount(1);
+    await expect(entry).toBeEnabled();
+    await history.getByRole("button", { name: "清除查询" }).click();
+    await expect(grid.getByRole("button")).toHaveCount(2);
     await entry.click();
     await expect(history).toHaveURL(baseURL + path + "?resume=1");
     const resumed = history.getByTestId("native-video");
@@ -85,6 +132,8 @@ test("viewer watch history resumes the synced episode across devices", async ({ 
       const resumedAt = await resumed.evaluate((video: HTMLVideoElement) => Number(video.dataset.seekPosition));
       return Math.abs(resumedAt - saved.position_seconds);
     }).toBeLessThan(0.05);
+    // 历史点击只恢复时间，确认视频仍处于暂停状态，再手动开始播放。
+    await expect(resumed).toHaveJSProperty("paused", true);
     // 让第二台设备播完并确认服务器收到了完成状态，再验证历史隐藏这一集。
     await resumed.evaluate(async (video: HTMLVideoElement) => {
       if (!video.ended) { video.muted = true; await video.play(); }

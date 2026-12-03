@@ -82,7 +82,6 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 .detail-poster .poster-blank { width: 100%; height: 100%; background: var(--mh-color-surface-hover); }
 .detail-copy { min-width: 0; padding: 38px 34px; }
 .detail-copy p { color: #b9c1d0; line-height: 1.7; }
-.detail-copy .eyebrow { margin-top: 0; }
 .detail-meta { margin: 8px 0; font-size: .9rem; }
 .detail-genres { display: flex; flex-wrap: wrap; gap: 5px; margin: 17px 0 24px; }
 .detail-genres .mh-genre { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -146,7 +145,7 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
   margin: 1.5rem 0;
 }
 
-.history-heading {
+.page-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -154,9 +153,12 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
   margin-bottom: 1.4rem;
 }
 
-.history-heading h1 { margin: 0; }
-.history-home { white-space: nowrap; }
+.page-heading__copy { min-width: 0; }
+.page-heading__back { flex: none; white-space: nowrap; }
 .watch-history > button { margin-top: 1.5rem; }
+.history-search { display: flex; align-items: end; gap: 8px; margin-bottom: 1.25rem; }
+.history-search > label { flex: 0 1 280px; }
+.history-search > button { flex: none; }
 
 .history-entry {
   display: flex;
@@ -178,9 +180,17 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 .history-entry__copy .mh-poster-card__meta { display: block; margin: 4px 0 0; overflow-wrap: anywhere; }
 .history-entry:disabled:hover { transform: none; }
 
-.history-date, .history-progress {
+.history-poster-footer {
   position: absolute;
+  inset: auto 9px 9px;
   z-index: 1;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.history-date, .history-progress {
   padding: 2px 7px;
   border: 1px solid #95a9c96b;
   border-radius: 6px;
@@ -193,5 +203,12 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
   white-space: nowrap;
 }
 
-.history-date { top: 9px; left: 9px; }
-.history-progress { right: 9px; bottom: 9px; min-width: 2.85rem; }
+.history-date { flex: none; }
+.history-progress { min-width: 2.85rem; }
+.history-entry .privacy-badge { z-index: 1; }
+
+@media (max-width: 375px) {
+  .history-poster-footer { inset-inline: 6px; }
+  .history-date, .history-progress { padding-inline: 4px; font-size: 0.7rem; }
+  .history-progress { min-width: 0; white-space: normal; }
+}

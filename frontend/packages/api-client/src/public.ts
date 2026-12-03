@@ -50,10 +50,10 @@ export async function getViewerProgress(viewerId?: string): Promise<ViewerProgre
     headers: viewerId ? { "x-viewer-id": viewerId } : undefined,
   }));
 }
-// 读取当前普通用户一页未完成观看记录，供历史页分组展示。
-export async function listViewerHistory(page: number, viewerId: string): Promise<ViewerHistoryPage> {
+// 读取当前普通用户一页未完成观看记录，可按电影或剧集片名筛选。
+export async function listViewerHistory(page: number, viewerId: string, query?: string): Promise<ViewerHistoryPage> {
   return requiredResponse(await apiRequest<ViewerHistoryPage>("/api/viewer/history", {
-    query: { page }, headers: { "x-viewer-id": viewerId },
+    query: { page, q: query?.trim() || undefined }, headers: { "x-viewer-id": viewerId },
   }));
 }
 // 合并本地播放位置、剧集游标和删除墓碑，供登录及离线恢复时调用。

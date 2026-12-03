@@ -14,6 +14,7 @@ import { ProgressMergeDialog } from "../auth/ProgressMergeDialog";
 import { hasAnonymousProgress } from "../player/progressStore";
 import { synchronizeViewerProgress } from "../player/progressSync";
 import { HistoryPage } from "../history/HistoryPage";
+import { PageHeading } from "./PageHeading";
 
 // 读取当前路径和查询参数，在初始化及浏览器历史变化时同步界面。
 const currentLocation = () => window.location.pathname + window.location.search;
@@ -214,10 +215,7 @@ export function App() {
         <>
           <header className="public-header"><Brand />{account}</header>
           {url.pathname === "/history" ? <section className="watch-history" aria-labelledby="watch-history-title">
-            <div className="history-heading">
-              <h1 id="watch-history-title">观看历史</h1>
-              <a className="pill history-home" href="/"><span aria-hidden="true">←</span> 返回首页</a>
-            </div>
+            <PageHeading title="观看历史" titleId="watch-history-title" backHref="/" backLabel="返回首页" showBackArrow />
             {authenticated && viewer.viewerId
               ? <HistoryPage key={historyGeneration} viewerId={viewer.viewerId} isCurrent={historyIsCurrent} navigate={navigate} />
               : <div className="empty-state"><p>{viewer.status === "loading" ? "正在确认登录状态…" : "请登录后查看观看历史。"}</p></div>}

@@ -99,14 +99,20 @@ async fn private_history(mut response: Response) -> Response {
     response
 }
 
-/// 从当前普通用户会话读取历史，查询参数只决定页码。
+/// 从当前普通用户会话读取按片名过滤后的历史页。
 async fn read_history(
     State(state): State<AuthState>,
     Extension(current): Extension<viewer_auth::session::CurrentSession>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<HistoryPage>, ProgressError> {
     Ok(Json(
-        history::list(&state.db, current.viewer.id, query.page.unwrap_or(1)).await?,
+        history::list(
+            &state.db,
+            current.viewer.id,
+            query.page.unwrap_or(1),
+            query.q.as_deref().unwrap_or_default(),
+        )
+        .await?,
     ))
 }
 

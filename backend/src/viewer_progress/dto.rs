@@ -122,9 +122,10 @@ pub struct ProgressSnapshot {
 }
 
 #[derive(Debug, Deserialize)]
-/// 解析观看历史页码，缺省时从第一天的最新记录开始。
+/// 解析历史页码和片名关键词，缺省时获取全部历史的最新一页。
 pub struct HistoryQuery {
     pub page: Option<u64>,
+    pub q: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromQueryResult)]
@@ -142,6 +143,8 @@ pub struct HistoryItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episode_number: Option<i32>,
     pub year: Option<i32>,
+    /// 电影取自身私密状态，单集继承所属剧集的私密状态。
+    pub is_private: bool,
     #[serde(rename = "poster_url", serialize_with = "serialize_history_poster")]
     pub poster_storage_key: Option<String>,
     pub position_seconds: f64,

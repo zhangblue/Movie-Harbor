@@ -8,6 +8,23 @@ import { deferred, json, movie, series, serve } from "../test/fixtures";
 // 详情测试结束后卸载页面并恢复全局替身，隔离后续数据和请求。
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, "", "/"); });
 
+// 验证电影和剧集详情都在主标题右侧放置与历史页同款的返回入口。
+it.each([
+  ["/movies/movie-1", movie],
+  ["/series/series-1", series],
+])("places the home link beside the title on %s", async (path, detail) => {
+  window.history.replaceState(null, "", path);
+  serve((url) => url.pathname === `/api/catalog${path}` ? json(detail) : json({}, 404));
+  render(<App />);
+  const heading = await screen.findByRole("heading", { level: 1, name: detail.name });
+  const back = screen.getByRole("link", { name: "返回首页" });
+  expect(back).toHaveClass("pill");
+  expect(back).toHaveTextContent(/^返回首页$/);
+  expect(heading.closest(".page-heading")).toContainElement(back);
+  fireEvent.click(back);
+  expect(window.location.pathname).toBe("/");
+});
+
 // 验证：从深链加载电影详情、全部题材、时长和公开播放入口。
 it("loads movie details from a deep link with all genres, duration and a public playback entry", async () => {
   window.history.replaceState(null, "", "/movies/movie-1");

@@ -1,6 +1,7 @@
 import { ApiError, getViewerProgress, listViewerHistory, type ViewerHistoryItem, type ViewerHistoryPage } from "@movie-harbor/api-client";
 import { useEffect, useRef, useState } from "react";
 import { PosterFrame } from "@movie-harbor/ui";
+import { PosterPrivacyBadge } from "../app/PosterPrivacyBadge";
 import { useViewer } from "../auth/ViewerContext";
 import { applyViewerProgressSnapshot, getProgress, readProgressSnapshot, toMergeRequest } from "../player/progressStore";
 
@@ -29,6 +30,8 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
   const { expire, progressReady, syncProgress, validate } = useViewer();
   const alive = useRef(false);
   const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const query = search.trim();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<ViewerHistoryPage>();
   const [loading, setLoading] = useState(true);
@@ -43,7 +46,7 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
     return () => { alive.current = false; };
   }, []);
 
-  // 进入或刷新首页时先冲刷待同步进度，随后以服务端授权后的列表为准。
+  // 读取第一页前尝试同步待上传进度，随后读取当前关键词的授权列表。
   useEffect(() => {
     if (!progressReady) return;
     let ignore = false;
@@ -54,7 +57,7 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
           if (pending.progress.length || pending.cursors.length || pending.removals.length) await syncProgress();
         }
         if (ignore || !isCurrent()) return;
-        const data = await listViewerHistory(page, viewerId);
+        const data = await listViewerHistory(page, viewerId, query);
         if (ignore || !isCurrent()) return;
         setResult((previous) => ({ ...data, items: mergeEntries(page === 1 ? [] : previous?.items ?? [], data.items) }));
       } catch (error) {
@@ -70,7 +73,19 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
     };
     void load();
     return () => { ignore = true; };
-  }, [attempt, expire, isCurrent, page, progressReady, syncProgress, validate, viewerId]);
+  }, [attempt, expire, isCurrent, page, progressReady, query, syncProgress, validate, viewerId]);
+
+  // 片名改变时从第一页查全量历史，丢弃上一关键词的分页结果和提示。
+  function updateSearch(value: string) {
+    setSearch(value);
+    if (value.trim() === query) return;
+    setPage(1);
+    setResult(undefined);
+    setLoading(true);
+    setListFailed(false);
+    setResumeFailed(false);
+    setNotice("");
+  }
 
   // 历史条目可能已在其他设备完成或移除，重新读取规范进度后再进入播放器。
   async function resume(item: ViewerHistoryItem) {
@@ -124,6 +139,14 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
 
   const entries = result?.items ?? [];
   return <>
+    <div className="history-search" role="search" aria-label="查询观看历史">
+      <label className="browse-field">
+        <span>影片名称</span>
+        <input type="search" placeholder="输入电影或剧集名称" value={search} disabled={opening}
+          onChange={(event) => updateSearch(event.target.value)} />
+      </label>
+      {query && <button className="pill" type="button" disabled={opening} onClick={() => updateSearch("")}>清除查询</button>}
+    </div>
     {notice && <p role="status">{notice}</p>}
     {loading && <p role="status">正在加载观看历史…</p>}
     {listFailed && <p role="alert">观看历史加载失败。 <button className="pill" type="button" onClick={() => {
@@ -131,7 +154,9 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
     }}>重试</button></p>}
     {resumeFailed && <p role="alert">无法读取续播进度，请再次点击视频重试。</p>}
     {result && !loading && entries.length === 0 && <div className="empty-state">
-      <p>暂无未播完的视频</p><a className="pill" href="/browse">浏览目录</a>
+      {query ? <p>没有找到匹配的观看记录</p> : <>
+        <p>暂无未播完的视频</p><a className="pill" href="/browse">浏览目录</a>
+      </>}
     </div>}
     {entries.length > 0 && <ul className="catalog-grid catalog-grid--five" aria-label="未播完的影片">
       {entries.map((item) => {
@@ -144,11 +169,14 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
         const watchDate = formatWatchDate(item.updated_at);
         return <li key={`${item.kind}:${item.id}`}>
           <button className="mh-poster-card history-entry" type="button"
-            aria-label={`继续观看 ${title} · ${details} · 最后观看 ${watchDate} · ${progressLabel}`}
+            aria-label={`继续观看 ${title} · ${details}${item.is_private ? " · 私密" : ""} · 最后观看 ${watchDate} · ${progressLabel}`}
             disabled={opening || loading} onClick={() => { void resume(item); }}>
             <PosterFrame title={title} posterUrl={item.poster_url}>
-              <time className="history-date" dateTime={item.updated_at} aria-hidden="true">{watchDate}</time>
-              <span className="history-progress" aria-hidden="true">已观看 {percent < 1 ? "<1%" : `${percent}%`}</span>
+              {item.is_private && <PosterPrivacyBadge />}
+              <span className="history-poster-footer" aria-hidden="true">
+                <time className="history-date" dateTime={item.updated_at}>{watchDate}</time>
+                <span className="history-progress">已观看 {percent < 1 ? "<1%" : `${percent}%`}</span>
+              </span>
             </PosterFrame>
             <span className="mh-poster-card__copy history-entry__copy">
               <strong className="mh-poster-card__title">{title}</strong>
