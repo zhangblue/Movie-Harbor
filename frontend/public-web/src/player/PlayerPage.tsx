@@ -2,6 +2,7 @@ import { useViewer } from "../auth/ViewerContext";
 import { useCallback, useEffect } from "react";
 import { getMovieDetail, getSeriesDetail, type SeriesDetail } from "@movie-harbor/api-client";
 import { Loading, NotFound, RequestError } from "../app/RequestState";
+import { PageHeading } from "../app/PageHeading";
 import { usePublicRequest } from "../app/usePublicRequest";
 import { EpisodePicker } from "./EpisodePicker";
 import { orderedPlayableEpisodes, type OrderedEpisode } from "../series/ordering";
@@ -22,11 +23,10 @@ export function MoviePlayerPage({ id, resume }: { id: string; resume?: boolean }
   if (state.status === "error") return <RequestError error={state.error} retry={retry} />;
   if (!state.data.video_url) return <NotFound />;
   return <section className="player-page">
-    <a className="back-link" href={`/movies/${encodeURIComponent(id)}`}>返回电影详情</a>
+    <PageHeading title={state.data.name} backHref={`/movies/${encodeURIComponent(id)}`} backLabel="返回电影详情" />
     <div className="player-layout">
       <div>
         <VideoPlayer key={viewerId ?? "anonymous"} viewerId={viewerId} resume={resume} contentKey={`movie:${id}`} src={state.data.video_url} title={`播放 ${state.data.name}`} />
-        <h1>{state.data.name}</h1>
       </div>
     </div>
   </section>;
@@ -89,7 +89,8 @@ function LoadedSeriesPlayer({ detail, episodeId, navigate, resume }: {
     navigate(seriesPlaybackPath(detail.id, episode.id));
   };
   return <section className="player-page">
-    <a className="back-link" href={`/series/${encodeURIComponent(detail.id)}`}>返回剧集详情</a>
+    <PageHeading title={`第 ${selected.number} 集 · ${selected.name}`} eyebrow={`${detail.name} · 第 ${selected.seasonNumber} 季`}
+      backHref={`/series/${encodeURIComponent(detail.id)}`} backLabel="返回剧集详情" />
     <div className="player-layout">
       <div>
         <VideoPlayer key={`${viewerId ?? "anonymous"}:${selected.id}`} viewerId={viewerId} seriesId={detail.id} resume={resume} contentKey={`episode:${selected.id}`} src={selected.video_url}
@@ -101,8 +102,6 @@ function LoadedSeriesPlayer({ detail, episodeId, navigate, resume }: {
             }
           }}
           title={`播放 ${detail.name} 第 ${selected.number} 集 ${selected.name}`} />
-        <p className="eyebrow">{detail.name} · 第 {selected.seasonNumber} 季</p>
-        <h1>第 {selected.number} 集 · {selected.name}</h1>
         <div className="episode-navigation">
           <button type="button" className="pill" disabled={!previous} onClick={() => { if (previous) choose(previous); }}>{navigationLabel("上一集", previous)}</button>
           <button type="button" className="pill" disabled={!next} onClick={() => { if (next) choose(next); }}>{navigationLabel("下一集", next)}</button>

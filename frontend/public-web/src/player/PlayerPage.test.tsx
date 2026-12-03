@@ -55,9 +55,15 @@ it("opens movie playback from details, preserves back navigation, and uses the p
 
   await user.click(await screen.findByRole("link", { name: "播放电影" }));
   expect(window.location.pathname).toBe("/movies/movie-1/play");
-  expect(screen.getByRole("link", { name: "返回电影详情" })).toHaveAttribute("href", "/movies/movie-1");
+  const back = await screen.findByRole("link", { name: "返回电影详情" });
+  expect(back).toHaveAttribute("href", "/movies/movie-1");
+  expect(back).toHaveClass("pill");
+  expect(back).toHaveTextContent("← 返回电影详情");
+  expect(screen.getByRole("heading", { level: 1, name: movie.name }).closest(".page-heading")).toContainElement(back);
   expect(screen.getByTestId("native-video")).toHaveAttribute("src", "/media/video-1");
   expect(screen.queryByText(/字幕|转码/)).not.toBeInTheDocument();
+  await user.click(back);
+  expect(window.location.pathname).toBe("/movies/movie-1");
 });
 
 // 验证：提供继续或从头选择，仅在元数据就绪后安全恢复位置。
@@ -180,7 +186,12 @@ it("deep-links to the recent episode, keeps episode keys isolated, and navigates
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   render(<App />);
 
-  expect(await screen.findByRole("heading", { name: "第 3 集 · 灯塔" })).toBeInTheDocument();
+  const heading = await screen.findByRole("heading", { name: "第 3 集 · 灯塔" });
+  const back = screen.getByRole("link", { name: "返回剧集详情" });
+  expect(back).toHaveAttribute("href", "/series/series-1");
+  expect(back).toHaveClass("pill");
+  expect(back).toHaveTextContent("← 返回剧集详情");
+  expect(heading.closest(".page-heading")).toContainElement(back);
   await waitFor(() => expect(window.location.pathname).toBe("/series/series-1/play/ep-2"));
   expect(screen.getByRole("button", { name: "下一集：第 1 集 · 归途" })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "上一集：第 1 集 · 启程" }));

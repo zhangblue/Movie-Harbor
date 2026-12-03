@@ -2,6 +2,36 @@ import { expect, test } from "@playwright/test";
 import { request as rawRequest } from "node:http";
 import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createPublishableSeries, createSeriesDraftWithMedia, video, type Movie, type Series } from "./helpers";
 
+// 验证详情和播放页在窄屏上仍把返回链接排在标题右侧，并保留原有导航目的地。
+test("detail and playback place the back link right of the title", async ({ page, playwright }) => {
+  const admin = await AdminApi.login(playwright);
+  try {
+    const movie = await createPublishableMovie(admin, `Back navigation movie ${Date.now()}`);
+    const series = await createPublishableSeries(admin, `Back navigation series ${Date.now()}`);
+    const episode = series.seasons[0].episodes[0];
+    await page.setViewportSize({ width: 320, height: 780 });
+    for (const [details, playback, playbackBack] of [
+      [`/movies/${movie.id}`, `/movies/${movie.id}/play`, "返回电影详情"],
+      [`/series/${series.id}`, `/series/${series.id}/play/${episode.id}`, "返回剧集详情"],
+    ]) {
+      await page.goto(playback);
+      for (const [label, destination] of [[playbackBack, details], ["返回首页", "/"]]) {
+        const title = page.getByRole("heading", { level: 1 });
+        const back = page.getByRole("link", { name: label, exact: true });
+        await expect(back).toHaveCSS("border-radius", "999px");
+        const titleBox = (await title.boundingBox())!;
+        const backBox = (await back.boundingBox())!;
+        expect(backBox.x).toBeGreaterThanOrEqual(titleBox.x + titleBox.width);
+        expect(backBox.x + backBox.width).toBeLessThanOrEqual(320);
+        await back.click();
+        await expect(page).toHaveURL(baseURL + destination);
+      }
+    }
+  } finally {
+    await admin.dispose();
+  }
+});
+
 // 用两个独立浏览器会话验证不同日期的同步记录共用最近观看网格，并能恢复单集播放位置。
 test("viewer watch history resumes the synced episode across devices", async ({ browser, playwright }) => {
   const admin = await AdminApi.login(playwright);
