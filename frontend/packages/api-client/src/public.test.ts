@@ -13,6 +13,18 @@ import { clearCsrfToken, setCsrfToken } from "./http";
 // 公开请求用例结束后恢复全局网络实现，避免模拟响应影响其他测试。
 afterEach(() => { vi.unstubAllGlobals(); clearCsrfToken(); });
 
+// 验证历史请求保留指定页码并返回服务器分页信息。
+it("requests viewer history for the selected page", async () => {
+  const { listViewerHistory } = await import("./public");
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    urls.push(String(input));
+    return Response.json({ page: 2, size: 20, total: 20, items: [] });
+  });
+  expect(await listViewerHistory(2, "history-viewer")).toEqual({ page: 2, size: 20, total: 20, items: [] });
+  expect(urls).toEqual(["/api/viewer/history?page=2"]);
+});
+
 // 验证：目录请求转发全部公开筛选、连接题材参数并忽略无关字段。
 it("forwards the complete typed catalog filters and fetches facets independently", async () => {
   const urls: string[] = [];

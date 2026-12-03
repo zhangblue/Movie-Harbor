@@ -16,6 +16,8 @@
 
 内容归档、永久删除、丢失视频关联或被移除时，下次读取历史便隐藏对应记录。私密内容沿用当前普通用户的媒体授权。会话失效或切换账号时清空页面历史，并丢弃旧身份的在途结果。
 
+历史列表、续播复核与进度合并请求携带页面当前账号 ID。服务端将其与已认证 Cookie 对应的账号比对，账号不同返回 409，触发页面重新确认会话。账号 ID 仅用于一致性检查，数据访问权限仍来自会话。
+
 ### 读取接口
 
 `GET /api/viewer/history?page=1` 返回 `{ page, size, total, items }`，每页 20 条。`items` 含 `kind`（`movie` 或 `episode`）、`id`、`name`、`position_seconds`、`duration_seconds`、`updated_at`，单集另含 `series_id`、`series_name`、`season_number`、`episode_number`。非法页码返回 400，超出末页返回空列表。按客户端记录更新时间降序、进度行 ID 升序稳定排序。列表与计数使用同一数据库快照，权限和有效性条件先于分页应用。接口批量读取关联元数据，响应使用 `private, no-store`。匿名和仅持有管理员会话的请求返回 401。

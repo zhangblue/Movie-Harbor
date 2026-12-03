@@ -3,7 +3,7 @@ import type {
   CatalogFacets, CatalogKind, CatalogPage, CatalogSort, ChangePasswordRequest, MovieDetail, SeriesDetail,
   ViewerLoginRequest, ViewerLoginResponse, ViewerProgressInput, ViewerProgressKind,
   ViewerProgressMergeRequest, ViewerProgressRemovalKind, ViewerProgressRemovalRequest,
-  ViewerProgressSnapshot, ViewerSessionResponse,
+  ViewerHistoryPage, ViewerProgressSnapshot, ViewerSessionResponse,
 } from "./types";
 
 // 公开目录查询支持的内容类别、搜索、题材、年份、访问范围、排序和分页参数。
@@ -45,12 +45,22 @@ export async function changeViewerPassword(input: ChangePasswordRequest, isCurre
 }
 
 // 读取当前普通用户的规范播放进度和剧集游标，供会话恢复时同步。
-export async function getViewerProgress(): Promise<ViewerProgressSnapshot> {
-  return requiredResponse(await apiRequest<ViewerProgressSnapshot>("/api/viewer/progress"));
+export async function getViewerProgress(viewerId?: string): Promise<ViewerProgressSnapshot> {
+  return requiredResponse(await apiRequest<ViewerProgressSnapshot>("/api/viewer/progress", {
+    headers: viewerId ? { "x-viewer-id": viewerId } : undefined,
+  }));
+}
+// 读取当前普通用户一页未完成观看记录，供历史页分组展示。
+export async function listViewerHistory(page: number, viewerId: string): Promise<ViewerHistoryPage> {
+  return requiredResponse(await apiRequest<ViewerHistoryPage>("/api/viewer/history", {
+    query: { page }, headers: { "x-viewer-id": viewerId },
+  }));
 }
 // 合并本地播放位置、剧集游标和删除墓碑，供登录及离线恢复时调用。
-export async function mergeViewerProgress(input: ViewerProgressMergeRequest): Promise<ViewerProgressSnapshot> {
-  return requiredResponse(await apiRequest<ViewerProgressSnapshot, ViewerProgressMergeRequest>("/api/viewer/progress/merge", { method: "POST", json: input }));
+export async function mergeViewerProgress(input: ViewerProgressMergeRequest, viewerId?: string): Promise<ViewerProgressSnapshot> {
+  return requiredResponse(await apiRequest<ViewerProgressSnapshot, ViewerProgressMergeRequest>("/api/viewer/progress/merge", {
+    method: "POST", json: input, headers: viewerId ? { "x-viewer-id": viewerId } : undefined,
+  }));
 }
 // 写入一条电影或单集播放位置，供播放器暂停、节流保存和结束时调用。
 export async function putViewerProgress(kind: ViewerProgressKind, id: string, input: ViewerProgressInput): Promise<ViewerProgressSnapshot> {
