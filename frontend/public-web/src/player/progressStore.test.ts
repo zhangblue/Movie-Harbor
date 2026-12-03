@@ -9,6 +9,7 @@ import {
   readProgressSnapshot,
   saveProgress,
   setRecentEpisode,
+  toMergeRequest,
 } from "./progressStore";
 
 // 播放测试中模拟浏览器 Storage 的内存实现，隔离测试记录。
@@ -56,6 +57,19 @@ describe("playback progress storage", () => {
     completeProgress("movie:one", 600, 600);
     expect(getProgress("movie:one")).toMatchObject({ position: 600, duration: 600, completed: true });
     expect(getProgress("movie:two")?.position).toBe(80);
+  });
+
+  // 结束事件与暂停同毫秒时，完成状态仍须作为更新的记录发往服务器。
+  it("sends completion as newer than a pause in the same millisecond", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValueOnce(10_000).mockReturnValueOnce(10_000);
+    try {
+      saveProgress("episode:one", 99, 100, undefined, "viewer", "series-one");
+      completeProgress("episode:one", 100, 100, undefined, "viewer", "series-one");
+      const request = toMergeRequest(readProgressSnapshot("viewer"));
+      expect(request.progress[0]).toMatchObject({ completed: true, updated_at: "1970-01-01T00:00:10.001Z" });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   // 验证：播放刚开始时不创建恢复位置。

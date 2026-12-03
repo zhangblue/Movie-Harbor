@@ -4,8 +4,8 @@ import { PosterFrame } from "@movie-harbor/ui";
 import { useViewer } from "../auth/ViewerContext";
 import { applyViewerProgressSnapshot, getProgress, readProgressSnapshot, toMergeRequest } from "../player/progressStore";
 
-// 以当前查看设备的年月日生成分组键，避免 UTC 午夜改变本地日期归属。
-function localDate(timestamp: string) {
+// 按当前设备时区格式化海报上的日期；排序仍使用完整的保存时间。
+function formatWatchDate(timestamp: string) {
   const date = new Date(timestamp);
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map((part) => String(part).padStart(2, "0")).join("-");
@@ -104,7 +104,7 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
           }
         }
       }
-      // 规范快照已排除该条，重新从第一页读取以更新分组和总数。
+      // 规范快照已排除该条，重新从第一页读取以更新列表和总数。
       setNotice("观看记录已更新");
       setListFailed(false);
       setLoading(true);
@@ -122,13 +122,7 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
     }
   }
 
-  const groups = new Map<string, ViewerHistoryItem[]>();
-  for (const item of result?.items ?? []) {
-    const day = localDate(item.updated_at);
-    const group = groups.get(day);
-    if (group) group.push(item);
-    else groups.set(day, [item]);
-  }
+  const entries = result?.items ?? [];
   return <>
     {notice && <p role="status">{notice}</p>}
     {loading && <p role="status">正在加载观看历史…</p>}
@@ -136,24 +130,25 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
       setLoading(true); setListFailed(false); setAttempt((value) => value + 1);
     }}>重试</button></p>}
     {resumeFailed && <p role="alert">无法读取续播进度，请再次点击视频重试。</p>}
-    {result && !loading && groups.size === 0 && <div className="empty-state">
+    {result && !loading && entries.length === 0 && <div className="empty-state">
       <p>暂无未播完的视频</p><a className="pill" href="/browse">浏览目录</a>
     </div>}
-    {[...groups].map(([day, entries]) => <section className="history-day" key={day}>
-      <h2><time dateTime={day}>{day}</time></h2>
-      <ul className="catalog-grid catalog-grid--five">{entries.map((item) => {
+    {entries.length > 0 && <ul className="catalog-grid catalog-grid--five" aria-label="未播完的影片">
+      {entries.map((item) => {
         const percent = Math.min(99, Math.floor(item.position_seconds / item.duration_seconds * 100));
         const title = item.kind === "episode" ? item.series_name : item.name;
         const details = item.kind === "episode"
           ? `第 ${item.season_number} 季 · 第 ${item.episode_number} 集 · ${item.name}`
           : `电影 · ${item.year ?? "年份未知"}`;
         const progressLabel = percent < 1 ? "已观看不到 1%" : `已观看 ${percent}%`;
+        const watchDate = formatWatchDate(item.updated_at);
         return <li key={`${item.kind}:${item.id}`}>
           <button className="mh-poster-card history-entry" type="button"
-            aria-label={`继续观看 ${title} · ${details} · ${progressLabel}`}
+            aria-label={`继续观看 ${title} · ${details} · 最后观看 ${watchDate} · ${progressLabel}`}
             disabled={opening || loading} onClick={() => { void resume(item); }}>
             <PosterFrame title={title} posterUrl={item.poster_url}>
-              <span className="history-progress" aria-hidden="true">{percent < 1 ? "<1%" : `${percent}%`}</span>
+              <time className="history-date" dateTime={item.updated_at} aria-hidden="true">{watchDate}</time>
+              <span className="history-progress" aria-hidden="true">已观看 {percent < 1 ? "<1%" : `${percent}%`}</span>
             </PosterFrame>
             <span className="mh-poster-card__copy history-entry__copy">
               <strong className="mh-poster-card__title">{title}</strong>
@@ -161,8 +156,8 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
             </span>
           </button>
         </li>;
-      })}</ul>
-    </section>)}
+      })}
+    </ul>}
     {result && result.page * result.size < result.total && !listFailed && <button className="pill" type="button" disabled={loading || opening} onClick={() => {
       setLoading(true); setPage(result.page + 1);
     }}>加载更多</button>}

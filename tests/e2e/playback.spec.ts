@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { request as rawRequest } from "node:http";
 import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createPublishableSeries, createSeriesDraftWithMedia, video, type Movie, type Series } from "./helpers";
 
-// 用两个独立浏览器会话验证已同步的历史能按天展示并恢复真实单集播放位置。
+// 用两个独立浏览器会话验证不同日期的同步记录共用最近观看网格，并能恢复单集播放位置。
 test("viewer watch history resumes the synced episode across devices", async ({ browser, playwright }) => {
   const admin = await AdminApi.login(playwright);
   const first = await browser.newContext({ timezoneId: "UTC", extraHTTPHeaders: { Origin: baseURL } });
@@ -49,21 +49,29 @@ test("viewer watch history resumes the synced episode across devices", async ({ 
       }, true);
     });
     await history.goto(`${baseURL}/history`);
-    await expect(history.getByRole("heading", { name: yesterday.slice(0, 10) })).toBeVisible();
-    await expect(history.getByRole("heading", { level: 2 })).toHaveCount(2);
-    const movieEntry = history.getByRole("button", { name: new RegExp(movie.name) });
+    const grid = history.getByRole("list", { name: "未播完的影片" });
+    await expect(grid.getByRole("button")).toHaveCount(2);
+    await expect(grid.getByRole("button").first()).toHaveAccessibleName(new RegExp(series.name));
+    await expect(history.getByRole("heading", { level: 2 })).toHaveCount(0);
+    const movieEntry = grid.getByRole("button", { name: new RegExp(movie.name) });
     await expect(movieEntry.getByRole("img", { name: `${movie.name}海报` })).toHaveAttribute("src", movie.poster!.url);
-    await expect(movieEntry.getByText("20%", { exact: true })).toBeVisible();
-    const entry = history.getByRole("button", { name: new RegExp(series.name) });
+    await expect(movieEntry.getByText("已观看 20%", { exact: true })).toBeVisible();
+    await expect(movieEntry.locator(".mh-poster-card__frame").getByText(yesterday.slice(0, 10), { exact: true })).toBeVisible();
+    const entry = grid.getByRole("button", { name: new RegExp(series.name) });
     const frame = entry.locator(".mh-poster-card__frame");
     const poster = frame.getByRole("img", { name: `${series.name}海报` });
     await expect(poster).toHaveAttribute("src", series.poster!.url);
     await expect.poll(() => poster.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
-    const progressBadge = frame.getByText(`${percent}%`, { exact: true });
+    const progressBadge = frame.getByText(`已观看 ${percent}%`, { exact: true });
+    const watchDate = frame.getByText(saved.updated_at.slice(0, 10), { exact: true });
     await expect(progressBadge).toBeVisible();
-    // 用真实布局验证徽标位于海报内部的右下角。
+    await expect(watchDate).toBeVisible();
+    // 验证日期与观看百分比分别位于海报的左上和右下。
     const bounds = (await frame.boundingBox())!;
     const badge = (await progressBadge.boundingBox())!;
+    const dateBadge = (await watchDate.boundingBox())!;
+    expect(dateBadge.x - bounds.x).toBeCloseTo(9, 0);
+    expect(dateBadge.y - bounds.y).toBeCloseTo(9, 0);
     expect(bounds.x + bounds.width - (badge.x + badge.width)).toBeCloseTo(9, 0);
     expect(bounds.y + bounds.height - (badge.y + badge.height)).toBeCloseTo(9, 0);
     // 窄屏沿用两列，季集与单集名允许换行并保持完整可读。

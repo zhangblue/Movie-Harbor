@@ -156,8 +156,6 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 
 .history-heading h1 { margin: 0; }
 .history-home { white-space: nowrap; }
-.history-day + .history-day { margin-top: 1.6rem; }
-.history-day h2 { font-size: 1rem; margin: 0 0 0.65rem; }
 .watch-history > button { margin-top: 1.5rem; }
 
 .history-entry {
@@ -180,12 +178,9 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 .history-entry__copy .mh-poster-card__meta { display: block; margin: 4px 0 0; overflow-wrap: anywhere; }
 .history-entry:disabled:hover { transform: none; }
 
-.history-progress {
+.history-date, .history-progress {
   position: absolute;
   z-index: 1;
-  right: 9px;
-  bottom: 9px;
-  min-width: 2.85rem;
   padding: 2px 7px;
   border: 1px solid #95a9c96b;
   border-radius: 6px;
@@ -195,4 +190,8 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
   font-weight: 750;
   font-variant-numeric: tabular-nums;
   text-align: center;
+  white-space: nowrap;
 }
+
+.history-date { top: 9px; left: 9px; }
+.history-progress { right: 9px; bottom: 9px; min-width: 2.85rem; }

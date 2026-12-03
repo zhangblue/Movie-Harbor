@@ -5,7 +5,7 @@ import { App } from "../app/App";
 import { deferred, json, series } from "../test/fixtures";
 import { getProgress, markProgressRemoved, saveProgress } from "../player/progressStore";
 
-// 模拟两个本地日期上的同步进度，包含接近片尾的具体单集。
+// 模拟不同日期上的两条进度，包含接近片尾的具体单集。
 const episode = {
   kind: "episode", id: "episode-1", name: "回声", series_id: "series-1", series_name: "航线",
   season_number: 2, episode_number: 4, position_seconds: 99.9, duration_seconds: 100,
@@ -37,7 +37,7 @@ function server(options: { anonymous?: boolean; completed?: boolean; delayed?: P
         const page = Number(url.searchParams.get("page"));
         historyRequested = true;
         if (page === 2 && options.failRequests && ++appendAttempt === 1) return json({}, 503);
-        return options.delayed ?? json({ page, size: 20, total: 21, items: page === 1 ? [episode, movie] : [movie] });
+        return options.delayed ?? json({ page, size: 20, total: 21, items: page === 1 ? [movie, episode] : [movie] });
       }
       case "/api/viewer/progress/merge": return json({ progress: [], cursors: [], results: [] });
       case "/api/viewer/progress": {
@@ -71,35 +71,43 @@ it("binds a resume request to the account displayed by the history page", async 
   expect(await screen.findByRole("alert")).toHaveTextContent("无法读取续播进度");
   expect(location.pathname).toBe("/history");
 });
-// 验证本地午夜分组、百分比上限和跨页去重。
-it("groups by the viewing device date and merges repeated entries across pages", async () => {
+// 验证不同日期的条目共用一个网格，最近的在前，追加页不会重复。
+it("shows one newest-first grid and merges repeated entries across pages", async () => {
   server();
   render(<App />);
   fireEvent.click(await screen.findByRole("link", { name: "观看历史" }));
-  expect(await screen.findByRole("heading", { name: "2026-12-03" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "2026-12-02" })).toBeInTheDocument();
-  expect(screen.getByText("99%")).toBeInTheDocument();
-  expect(screen.getByText("<1%")).toBeInTheDocument();
+  const grid = await screen.findByRole("list", { name: "未播完的影片" });
+  const cards = within(grid).getAllByRole("button");
+  expect(cards[0]).toHaveAccessibleName(/航线.*回声/);
+  expect(cards[1]).toHaveAccessibleName(/远方来信/);
+  expect(screen.queryByRole("heading", { name: /^2026-/ })).not.toBeInTheDocument();
+  expect(within(grid).getByText("已观看 99%")).toBeInTheDocument();
+  expect(within(grid).getByText("已观看 <1%")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "加载更多" })).not.toBeInTheDocument());
   expect(screen.getAllByText("远方来信")).toHaveLength(1);
-  expect(screen.getAllByRole("heading", { name: "2026-12-02" })).toHaveLength(1);
+  expect(within(grid).getAllByRole("button")).toHaveLength(2);
 });
 
-// 验证海报和进度使用同一图片区域，缺图时沿用首页的纯色占位。
-it("places progress on the poster frame and supports returning to the home page", async () => {
+// 验证日期与进度同在海报内，日期采用设备本地时间，缺图时两者仍可见。
+it("shows the local watch date and progress on the poster frame", async () => {
   server();
   window.history.replaceState(null, "", "/history");
   render(<App />);
   const entry = await screen.findByRole("button", { name: /回声/ });
   const poster = within(entry).getByRole("img", { name: "航线海报" });
   expect(poster).toHaveAttribute("src", "/media/poster/series.webp");
-  expect(poster.parentElement).toContainElement(within(entry).getByText("99%"));
+  const lastWatched = within(entry).getByText("2026-12-03", { exact: true });
+  expect(lastWatched).toHaveAttribute("datetime", episode.updated_at);
+  expect(poster.parentElement).toContainElement(lastWatched);
+  expect(poster.parentElement).toContainElement(within(entry).getByText("已观看 99%"));
   fireEvent.error(poster);
   expect(entry.querySelector(".poster-blank")).toBeInTheDocument();
-  expect(within(entry).getByText("99%")).toBeInTheDocument();
+  expect(within(entry).getByText("2026-12-03", { exact: true })).toBeVisible();
+  expect(within(entry).getByText("已观看 99%")).toBeInTheDocument();
   const movieCard = screen.getByRole("button", { name: /远方来信/ });
   expect(movieCard.querySelector(".poster-blank")).toBeInTheDocument();
+  expect(within(movieCard).getByText("2026-12-02", { exact: true })).toBeVisible();
   expect(within(movieCard).getByText("电影 · 2025")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("link", { name: "返回首页" }));
   expect(location.pathname).toBe("/");
