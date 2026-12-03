@@ -141,9 +141,23 @@ pub struct HistoryItem {
     pub season_number: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episode_number: Option<i32>,
+    pub year: Option<i32>,
+    #[serde(rename = "poster_url", serialize_with = "serialize_history_poster")]
+    pub poster_storage_key: Option<String>,
     pub position_seconds: f64,
     pub duration_seconds: f64,
     pub updated_at: DateTime<FixedOffset>,
+}
+
+/// 将历史查询得到的海报键序列化为受控媒体地址，无效或缺失的键返回空值。
+fn serialize_history_poster<S: serde::Serializer>(
+    storage_key: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    storage_key
+        .as_deref()
+        .and_then(|key| crate::media::path::controlled_media_url(key, "poster"))
+        .serialize(serializer)
 }
 
 #[derive(Debug, Serialize)]

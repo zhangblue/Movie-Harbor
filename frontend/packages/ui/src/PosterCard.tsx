@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { PosterFrame } from "./PosterFrame";
 
 // 海报卡片的详情链接、元数据、题材和可选展示样式。
 export interface PosterCardProps {
@@ -14,9 +15,6 @@ export interface PosterCardProps {
 
 // 由内容列表渲染海报卡片，按可用空间展示题材。
 export function PosterCard({ href, title, kind, year, posterUrl, genres, genreCount, className }: PosterCardProps) {
-  const [posterFailed, setPosterFailed] = useState(false);
-  useEffect(() => setPosterFailed(false), [posterUrl]);
-
   const names = genres
     .map((genre) => typeof genre === "string" ? genre : genre.name)
     .map((genre) => genre.trim())
@@ -67,17 +65,10 @@ export function PosterCard({ href, title, kind, year, posterUrl, genres, genreCo
   };
   const badges = visibleNameCount === null ? [] : candidateBadges(visibleNameCount);
   const kindName = kind === "movie" ? "电影" : "剧集";
-  const displayedPoster = posterUrl && !posterFailed ? posterUrl : null;
 
   return (
     <a className={["mh-poster-card", className].filter(Boolean).join(" ")} href={href} aria-label={`查看${title}详情`}>
-      <div className={`mh-poster-card__frame${displayedPoster ? "" : " is-blank"}`}>
-        {displayedPoster ? (
-          <img src={displayedPoster} alt={`${title}海报`} loading="lazy" onError={() => setPosterFailed(true)} />
-        ) : (
-          <div className="poster-blank" aria-hidden="true" />
-        )}
-      </div>
+      <PosterFrame title={title} posterUrl={posterUrl} />
       <div className="mh-poster-card__copy">
         <h2 className="mh-poster-card__title">{title}</h2>
         <p className="mh-poster-card__meta">{kindName} · {year ?? "年份未知"}</p>

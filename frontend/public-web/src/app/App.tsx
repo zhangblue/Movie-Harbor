@@ -213,9 +213,15 @@ export function App() {
         ? <BrowsePage search={url.search} navigate={navigate} account={account} basePath={url.pathname} /> : (
         <>
           <header className="public-header"><Brand />{account}</header>
-          {url.pathname === "/history" ? (authenticated && viewer.viewerId
-            ? <HistoryPage key={historyGeneration} viewerId={viewer.viewerId} isCurrent={historyIsCurrent} navigate={navigate} />
-            : <section className="empty-state"><h1>观看历史</h1><p>{viewer.status === "loading" ? "正在确认登录状态…" : "请登录后查看观看历史。"}</p></section>)
+          {url.pathname === "/history" ? <section className="watch-history" aria-labelledby="watch-history-title">
+            <div className="history-heading">
+              <h1 id="watch-history-title">观看历史</h1>
+              <a className="pill history-home" href="/"><span aria-hidden="true">←</span> 返回首页</a>
+            </div>
+            {authenticated && viewer.viewerId
+              ? <HistoryPage key={historyGeneration} viewerId={viewer.viewerId} isCurrent={historyIsCurrent} navigate={navigate} />
+              : <div className="empty-state"><p>{viewer.status === "loading" ? "正在确认登录状态…" : "请登录后查看观看历史。"}</p></div>}
+          </section>
             : moviePlayerMatch && id ? <MoviePlayerPage key={`movie-player:${id}`} id={id} resume={url.searchParams.get("resume") === "1"} />
             : seriesPlayerMatch && id ? <SeriesPlayerPage key={`series-player:${id}`} id={id} episodeId={episodeId} navigate={navigate} resume={url.searchParams.get("resume") === "1"} />
             : detailsMatch && id ? detailsMatch[1] === "movies"

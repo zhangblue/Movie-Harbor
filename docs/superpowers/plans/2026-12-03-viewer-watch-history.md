@@ -42,7 +42,7 @@
 
 - [ ] 在 `public.test.ts` 增加历史请求测试，断言使用 `/api/viewer/history?page=2`。页面测试覆盖本地午夜边界、同日跨页、不重复渲染相同视频、99.9% 显示 99%、不足 1% 的文案、历史失败重试、旧身份迟到、指定单集和本地较新进度。模拟点击前另一设备推进、完成和移除，断言只使用有效进度续播，完成或移除时刷新并保留在历史页。
 - [ ] 执行 `npm test --workspace @movie-harbor/api-client` 和 `npm test --workspace @movie-harbor/public-web`，确认新增用例因目标功能缺失失败。
-- [ ] 定义判别联合类型 `ViewerHistoryItem` 和 `ViewerHistoryPage`，实现 `listViewerHistory(page: number): Promise<ViewerHistoryPage>`。从账号区接入 `/history`，登录会话确认后渲染历史页，以身份代次隔离读取和重试。显示进度条及百分比，使用本地年月日生成分组键，按 `kind + id` 合并追加结果。选择条目时重读现有进度快照，按规格校验可续播并回填当前账号缓存，随后导航到电影或明确指定单集的 `resume=1` 路由。
+- [ ] 定义判别联合类型 `ViewerHistoryItem` 和 `ViewerHistoryPage`，实现 `listViewerHistory(page: number, viewerId: string): Promise<ViewerHistoryPage>`。从账号区接入 `/history`，登录会话确认后渲染历史页，以身份代次隔离读取和重试。日期组使用首页网格和共用海报组件，进度百分比放在海报右下角，页面标题右侧显示返回首页链接。使用本地年月日生成分组键，按 `kind + id` 合并追加结果。选择条目时重读现有进度快照，按规格校验可续播并回填当前账号缓存，随后导航到电影或明确指定单集的 `resume=1` 路由。
 - [ ] 重跑两个 workspace 的测试并执行 `npm run build --workspace @movie-harbor/public-web`。
 - [ ] 在功能分支提交公开站与 API 客户端变更。
 

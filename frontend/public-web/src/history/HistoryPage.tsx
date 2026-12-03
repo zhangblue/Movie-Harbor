@@ -1,5 +1,6 @@
 import { ApiError, getViewerProgress, listViewerHistory, type ViewerHistoryItem, type ViewerHistoryPage } from "@movie-harbor/api-client";
 import { useEffect, useRef, useState } from "react";
+import { PosterFrame } from "@movie-harbor/ui";
 import { useViewer } from "../auth/ViewerContext";
 import { applyViewerProgressSnapshot, getProgress, readProgressSnapshot, toMergeRequest } from "../player/progressStore";
 
@@ -128,8 +129,7 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
     if (group) group.push(item);
     else groups.set(day, [item]);
   }
-  return <section className="watch-history" aria-labelledby="watch-history-title">
-    <h1 id="watch-history-title">观看历史</h1>
+  return <>
     {notice && <p role="status">{notice}</p>}
     {loading && <p role="status">正在加载观看历史…</p>}
     {listFailed && <p role="alert">观看历史加载失败。 <button className="pill" type="button" onClick={() => {
@@ -139,16 +139,26 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
     {result && !loading && groups.size === 0 && <div className="empty-state">
       <p>暂无未播完的视频</p><a className="pill" href="/browse">浏览目录</a>
     </div>}
-    {[...groups].map(([day, entries]) => <section key={day}>
+    {[...groups].map(([day, entries]) => <section className="history-day" key={day}>
       <h2><time dateTime={day}>{day}</time></h2>
-      <ul>{entries.map((item) => {
+      <ul className="catalog-grid catalog-grid--five">{entries.map((item) => {
         const percent = Math.min(99, Math.floor(item.position_seconds / item.duration_seconds * 100));
+        const title = item.kind === "episode" ? item.series_name : item.name;
+        const details = item.kind === "episode"
+          ? `第 ${item.season_number} 季 · 第 ${item.episode_number} 集 · ${item.name}`
+          : `电影 · ${item.year ?? "年份未知"}`;
+        const progressLabel = percent < 1 ? "已观看不到 1%" : `已观看 ${percent}%`;
         return <li key={`${item.kind}:${item.id}`}>
-          <button className="history-entry" type="button" disabled={opening || loading} onClick={() => { void resume(item); }}>
-            <strong>{item.kind === "episode" ? item.series_name : item.name}</strong>
-            {item.kind === "episode" && <span>第 {item.season_number} 季 · 第 {item.episode_number} 集 · {item.name}</span>}
-            <span>{percent < 1 ? "已观看不到 1%" : `已观看 ${percent}%`}</span>
-            <progress aria-hidden="true" value={percent} max={100} />
+          <button className="mh-poster-card history-entry" type="button"
+            aria-label={`继续观看 ${title} · ${details} · ${progressLabel}`}
+            disabled={opening || loading} onClick={() => { void resume(item); }}>
+            <PosterFrame title={title} posterUrl={item.poster_url}>
+              <span className="history-progress" aria-hidden="true">{percent < 1 ? "<1%" : `${percent}%`}</span>
+            </PosterFrame>
+            <span className="mh-poster-card__copy history-entry__copy">
+              <strong className="mh-poster-card__title">{title}</strong>
+              <span className="mh-poster-card__meta">{details}</span>
+            </span>
           </button>
         </li>;
       })}</ul>
@@ -156,5 +166,5 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
     {result && result.page * result.size < result.total && !listFailed && <button className="pill" type="button" disabled={loading || opening} onClick={() => {
       setLoading(true); setPage(result.page + 1);
     }}>加载更多</button>}
-  </section>;
+  </>;
 }

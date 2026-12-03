@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "../app/App";
 import { deferred, json, series } from "../test/fixtures";
@@ -9,10 +9,12 @@ import { getProgress, markProgressRemoved, saveProgress } from "../player/progre
 const episode = {
   kind: "episode", id: "episode-1", name: "回声", series_id: "series-1", series_name: "航线",
   season_number: 2, episode_number: 4, position_seconds: 99.9, duration_seconds: 100,
+  poster_url: "/media/poster/series.webp", year: null,
   updated_at: new Date(2026, 11, 3, 0, 1).toISOString(),
 };
 const movie = {
   kind: "movie", id: "movie-1", name: "远方来信", position_seconds: 0.5, duration_seconds: 100,
+  poster_url: null, year: 2025,
   updated_at: new Date(2026, 11, 2, 23, 59).toISOString(),
 };
 
@@ -76,12 +78,31 @@ it("groups by the viewing device date and merges repeated entries across pages",
   fireEvent.click(await screen.findByRole("link", { name: "观看历史" }));
   expect(await screen.findByRole("heading", { name: "2026-12-03" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "2026-12-02" })).toBeInTheDocument();
-  expect(screen.getByText("已观看 99%")).toBeInTheDocument();
-  expect(screen.getByText("已观看不到 1%")).toBeInTheDocument();
+  expect(screen.getByText("99%")).toBeInTheDocument();
+  expect(screen.getByText("<1%")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "加载更多" })).not.toBeInTheDocument());
   expect(screen.getAllByText("远方来信")).toHaveLength(1);
   expect(screen.getAllByRole("heading", { name: "2026-12-02" })).toHaveLength(1);
+});
+
+// 验证海报和进度使用同一图片区域，缺图时沿用首页的纯色占位。
+it("places progress on the poster frame and supports returning to the home page", async () => {
+  server();
+  window.history.replaceState(null, "", "/history");
+  render(<App />);
+  const entry = await screen.findByRole("button", { name: /回声/ });
+  const poster = within(entry).getByRole("img", { name: "航线海报" });
+  expect(poster).toHaveAttribute("src", "/media/poster/series.webp");
+  expect(poster.parentElement).toContainElement(within(entry).getByText("99%"));
+  fireEvent.error(poster);
+  expect(entry.querySelector(".poster-blank")).toBeInTheDocument();
+  expect(within(entry).getByText("99%")).toBeInTheDocument();
+  const movieCard = screen.getByRole("button", { name: /远方来信/ });
+  expect(movieCard.querySelector(".poster-blank")).toBeInTheDocument();
+  expect(within(movieCard).getByText("电影 · 2025")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("link", { name: "返回首页" }));
+  expect(location.pathname).toBe("/");
 });
 
 // 验证点击后用最新进度进入明确指定的单集。

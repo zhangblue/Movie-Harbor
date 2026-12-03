@@ -165,6 +165,11 @@ async fn history_returns_only_current_viewers_resumable_records() {
     let (summer, _) = credentials(&app, "Summer").await;
     let (winter, _) = credentials(&app, "Winter").await;
     db.execute_unprepared(r#"
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose) VALUES
+ ('90000000-0000-0000-0000-000000000004', 'poster/ab/ab000000000000000000000000000001.webp', 'movie.webp', 'image/webp', 10, 'poster'),
+ ('90000000-0000-0000-0000-000000000005', 'poster/cd/cd000000000000000000000000000001.webp', 'series.webp', 'image/webp', 10, 'poster');
+UPDATE movie SET poster_asset_id = '90000000-0000-0000-0000-000000000004', year = 2025;
+UPDATE series SET poster_asset_id = '90000000-0000-0000-0000-000000000005';
 INSERT INTO viewer_playback_progress
  (id, viewer_user_id, movie_id, episode_id, position_seconds, duration_seconds, completed, client_updated_at)
 VALUES
@@ -188,8 +193,18 @@ VALUES
     let episode = items.iter().find(|item| item["kind"] == "episode").unwrap();
     assert_eq!(episode["series_name"], "Series");
     assert_eq!(episode["episode_number"], 2);
+    assert_eq!(
+        episode["poster_url"],
+        "/media/poster/cd/cd000000000000000000000000000001.webp"
+    );
     let movie = items.iter().find(|item| item["kind"] == "movie").unwrap();
     assert_eq!(movie["position_seconds"], 63.0);
+    assert_eq!(movie["year"], 2025);
+    assert_eq!(
+        movie["poster_url"],
+        "/media/poster/ab/ab000000000000000000000000000001.webp"
+    );
+    assert!(movie.get("poster_storage_key").is_none());
     let history = body(request(&app, "GET", path, json!(null), Some(&winter), None).await).await;
     assert_eq!(history["total"], 1);
     assert_eq!(history["items"][0]["position_seconds"], 9.0);
@@ -266,6 +281,7 @@ INSERT INTO viewer_playback_removal (id, viewer_user_id, series_id, removed_at)
         assert_eq!(history["total"], 21);
         let items = history["items"].as_array().unwrap();
         assert_eq!(items.len(), expected);
+        assert!(items[0].get("poster_url").is_some_and(Value::is_null));
         assert_eq!(
             items[0]["name"],
             if page == 1 { "History 1" } else { "History 21" }

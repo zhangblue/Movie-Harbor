@@ -51,9 +51,25 @@ test("viewer watch history resumes the synced episode across devices", async ({ 
     await history.goto(`${baseURL}/history`);
     await expect(history.getByRole("heading", { name: yesterday.slice(0, 10) })).toBeVisible();
     await expect(history.getByRole("heading", { level: 2 })).toHaveCount(2);
-    await expect(history.getByRole("button", { name: new RegExp(movie.name) })).toContainText("已观看 20%");
+    const movieEntry = history.getByRole("button", { name: new RegExp(movie.name) });
+    await expect(movieEntry.getByRole("img", { name: `${movie.name}海报` })).toHaveAttribute("src", movie.poster!.url);
+    await expect(movieEntry.getByText("20%", { exact: true })).toBeVisible();
     const entry = history.getByRole("button", { name: new RegExp(series.name) });
-    await expect(entry).toContainText(`已观看 ${percent}%`);
+    const frame = entry.locator(".mh-poster-card__frame");
+    const poster = frame.getByRole("img", { name: `${series.name}海报` });
+    await expect(poster).toHaveAttribute("src", series.poster!.url);
+    await expect.poll(() => poster.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    const progressBadge = frame.getByText(`${percent}%`, { exact: true });
+    await expect(progressBadge).toBeVisible();
+    // 用真实布局验证徽标位于海报内部的右下角。
+    const bounds = (await frame.boundingBox())!;
+    const badge = (await progressBadge.boundingBox())!;
+    expect(bounds.x + bounds.width - (badge.x + badge.width)).toBeCloseTo(9, 0);
+    expect(bounds.y + bounds.height - (badge.y + badge.height)).toBeCloseTo(9, 0);
+    // 窄屏沿用两列，季集与单集名允许换行并保持完整可读。
+    await history.setViewportSize({ width: 320, height: 780 });
+    const detailsFit = await entry.locator(".mh-poster-card__meta").evaluate((label) => label.scrollWidth <= label.clientWidth);
+    expect(detailsFit).toBe(true);
     await entry.click();
     await expect(history).toHaveURL(baseURL + path + "?resume=1");
     const resumed = history.getByTestId("native-video");
@@ -72,6 +88,8 @@ test("viewer watch history resumes the synced episode across devices", async ({ 
     await history.getByRole("link", { name: "观看历史" }).click();
     await expect(history.getByRole("button", { name: new RegExp(movie.name) })).toBeVisible();
     await expect(entry).toHaveCount(0);
+    await history.getByRole("link", { name: "返回首页" }).click();
+    await expect(history).toHaveURL(baseURL + "/");
   } finally {
     await first.close();
     await second.close();

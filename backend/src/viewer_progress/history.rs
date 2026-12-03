@@ -62,7 +62,11 @@ pub async fn list(
                 "SELECT CASE WHEN m.id IS NOT NULL THEN 'movie' ELSE 'episode' END AS kind,
                         COALESCE(m.id, e.id) AS id, COALESCE(m.name, e.name) AS name,
                         s.id AS series_id, s.name AS series_name, se.number AS season_number,
-                        e.number AS episode_number, p.position_seconds, p.duration_seconds,
+                        e.number AS episode_number, m.year,
+                        (SELECT a.storage_key FROM media_asset a
+                         WHERE a.id = COALESCE(m.poster_asset_id, s.poster_asset_id)
+                           AND a.purpose = 'poster') AS poster_storage_key,
+                        p.position_seconds, p.duration_seconds,
                         p.client_updated_at AS updated_at
                  {FILTERED} ORDER BY p.client_updated_at DESC, p.id ASC LIMIT $2 OFFSET $3"
             ),

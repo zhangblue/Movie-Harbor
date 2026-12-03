@@ -195,6 +195,7 @@ export interface ViewerProgressSnapshot {
 // 观看历史条目的通用字段，用来展示位置并按最后观看时间分组。
 interface ViewerHistoryEntry {
   id: string; name: string; position_seconds: number; duration_seconds: number; updated_at: string;
+  poster_url: string | null; year: number | null;
 }
 
 // 单集保留精确的所属剧集与季集信息，用于构建续播地址。
