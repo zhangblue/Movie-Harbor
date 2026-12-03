@@ -44,6 +44,12 @@ npm run package:offline -- --platform linux/amd64 [版本]
 
 `[版本]` 是可选参数，使用时替换为实际版本字符串并去掉方括号；省略时使用当前 Git 提交的 12 位短 SHA。也可显式指定 `--platform linux/arm64`。产物写入 `dist/offline/`，两个平台分别生成 `movie-harbor-offline-linux-arm64-<版本>.tar.gz` 和 `movie-harbor-offline-linux-amd64-<版本>.tar.gz`；同名产物已存在时构建会拒绝覆盖。每个归档只包含所选平台的三个自研镜像。
 
+### GitHub Release 草稿
+
+推送以 `v` 开头的版本标签后，GitHub Actions 的「半离线发布草稿」工作流会检查该标签指向的 `main` 提交。该提交的 `main` 推送 CI 全部通过后，才并行构建 AMD64 和 ARM64 部署包。工作流会为每个包生成 SHA-256 校验文件，核验四个附件后将它们上传到同一版本的 Release 草稿。发布前在 GitHub 审阅并补充发布说明，再手动点击发布。
+
+要补打包已推送的标签，可在 Actions 中手动运行「半离线发布草稿」，选择 `main`，在 `tag` 输入框填写已有标签（例如 `v0.10`）。构建使用标签原来指向的提交，历史标签同样需要该提交已通过 `main` CI。上传中断时，可对原运行选择「重新运行失败的任务」，复用同一次构建产物并补齐缺失附件。草稿的说明和已上传的匹配附件会保留。已发布的版本不能通过这个流程修改。
+
 包中只内置 API、公开站、管理后台这 3 个自研镜像。目标机仍必须能访问 Docker Hub 获取 `postgres:17-alpine`、`caddy:2.10-alpine` 和 `alpine:3.22`，因此不支持完全断网部署。包内 Compose 使用固定版本的本地自研镜像且不包含源码构建上下文，启动时不会拉取或构建自研镜像。
 
 目标机需要 64 位 Linux、Docker Engine 和 Docker Compose v2。Intel/AMD 64 位 Ubuntu 必须选择 `linux/amd64` 包；ARM64 Linux 选择 `linux/arm64` 包。将对应发布包复制到目标机后，解压到部署目录并执行（下例使用 AMD64 包；ARM64 部署时将归档名中的 `linux-amd64` 改为 `linux-arm64`）：

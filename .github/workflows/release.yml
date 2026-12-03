@@ -1,0 +1,134 @@
+name: 半离线发布草稿
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的版本标签，例如 v0.10
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# 同一标签的推送和手动补打包串行，避免并发更新同一个草稿。
+concurrency:
+  group: offline-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: 校验标签与 main CI
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 等待标签对应提交的完整 CI
+        id: release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          PUSH_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+        run: bash tools/release-automation.sh check "$RELEASE_TAG" "$PUSH_SHA" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    name: 构建 ${{ matrix.platform }} 部署包
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: 安装 ARM64 宿主构建工具链
+        if: matrix.arch == 'arm64'
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --target aarch64-unknown-linux-musl
+          rustup default 1.91.0
+          cargo install --locked cargo-zigbuild --version 0.23.4
+          python3 -m venv "$RUNNER_TEMP/zig-venv"
+          "$RUNNER_TEMP/zig-venv/bin/pip" install --no-cache-dir ziglang==0.15.2
+          # ziglang 的命令行包装器名为 python-zig，打包工具需要 wheel 中的 Zig 二进制。
+          zig_dir=$("$RUNNER_TEMP/zig-venv/bin/python" -c 'from importlib.util import find_spec; print(find_spec("ziglang").submodule_search_locations[0])')
+          "$zig_dir/zig" version
+          printf '%s\n' "$zig_dir" >> "$GITHUB_PATH"
+      - name: 构建和校验离线包
+        env:
+          PACKAGE_PLATFORM: ${{ matrix.platform }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+          PACKAGE_VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          ./tools/build-offline-package.sh --platform "$PACKAGE_PLATFORM" "$PACKAGE_VERSION"
+          cd dist/offline
+          archive="movie-harbor-offline-linux-${PACKAGE_ARCH}-${PACKAGE_VERSION}.tar.gz"
+          sha256sum "$archive" > "$archive.sha256"
+          sha256sum -c "$archive.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: offline-${{ matrix.arch }}
+          path: |
+            dist/offline/movie-harbor-offline-linux-${{ matrix.arch }}-${{ needs.check.outputs.version }}.tar.gz
+            dist/offline/movie-harbor-offline-linux-${{ matrix.arch }}-${{ needs.check.outputs.version }}.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  draft:
+    needs: [check, build]
+    name: 上传并核验 Release 草稿
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: offline-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/movie-harbor-release
+      - name: 上传两份部署包和校验文件
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.check.outputs.commit }}
+        run: bash tools/release-automation.sh draft "$RELEASE_TAG" "$RELEASE_COMMIT" "$RUNNER_TEMP/movie-harbor-release"
