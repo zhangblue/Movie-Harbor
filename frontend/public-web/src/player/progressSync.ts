@@ -19,7 +19,7 @@ export async function synchronizeViewerProgress(
     while (first || pendingCount(toMergeRequest(readProgressSnapshot(viewerId, storage))) > 0) {
       first = false;
       const request = toMergeRequest(readProgressSnapshot(viewerId, storage));
-      const snapshot = await mergeViewerProgress(request);
+      const snapshot = await mergeViewerProgress(request, viewerId);
       if (!isCurrent()) return false;
       acknowledgeViewerProgress(request, snapshot, viewerId, storage);
       applyViewerProgressSnapshot(snapshot, viewerId, storage);
@@ -44,7 +44,7 @@ export async function mergeAnonymousProgress(
     while (true) {
       const request = toMergeRequest(readProgressSnapshot(undefined, storage));
       if (pendingCount(request) === 0) break;
-      const snapshot = await mergeViewerProgress(request);
+      const snapshot = await mergeViewerProgress(request, viewerId);
       if (!isCurrent()) return false;
       applyViewerProgressSnapshot(snapshot, viewerId, storage);
       acknowledgeAnonymousProgress(request, storage);

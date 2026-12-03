@@ -30,7 +30,7 @@ describe("viewer progress synchronization", () => {
   // 每个用例使用独立存储和网络桩。
   beforeEach(() => { storage = new MemoryStorage(); vi.clearAllMocks(); });
 
-  // 验证：提交本地操作并落入服务端规范快照。
+  // 验证：提交时绑定当前账号，并将服务端规范进度写回该账号缓存。
   it("merges local operations and applies the canonical snapshot", async () => {
     vi.spyOn(Date, "now").mockReturnValueOnce(1_000);
     saveProgress("movie:m", 10, 100, storage, "viewer");
@@ -38,7 +38,7 @@ describe("viewer progress synchronization", () => {
 
     await synchronizeViewerProgress("viewer", () => true, storage);
 
-    expect(api).toHaveBeenCalledWith(expect.objectContaining({ progress: [expect.objectContaining({ id: "m", position_seconds: 10 })] }));
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ progress: [expect.objectContaining({ id: "m", position_seconds: 10 })] }), "viewer");
     expect(getProgress("movie:m", storage, "viewer")?.position).toBe(25);
   });
 

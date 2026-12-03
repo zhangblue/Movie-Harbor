@@ -13,6 +13,7 @@ import { ViewerPasswordDialog } from "../auth/ViewerPasswordDialog";
 import { ProgressMergeDialog } from "../auth/ProgressMergeDialog";
 import { hasAnonymousProgress } from "../player/progressStore";
 import { synchronizeViewerProgress } from "../player/progressSync";
+import { HistoryPage } from "../history/HistoryPage";
 
 // 读取当前路径和查询参数，在初始化及浏览器历史变化时同步界面。
 const currentLocation = () => window.location.pathname + window.location.search;
@@ -163,9 +164,13 @@ export function App() {
     return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVisible); };
   }, [validate]);
   const authenticated = viewer.status === "authenticated";
+  const historyGeneration = identity.current;
+  // 历史的异步读取和续播只允许作用于发起请求时的会话。
+  const historyIsCurrent = useCallback(() => historyGeneration === identity.current, [historyGeneration]);
   // 将助手入口放到当前页头，浮窗由路由外的同一个组件管理。
   const renderAccount = (assistant?: ReactNode) => <div className="viewer-account" aria-label="用户账号">
     {authenticated ? <>{assistant}<span className="viewer-username">{viewer.username}</span>
+      <a className="pill" href="/history" aria-current={url.pathname === "/history" ? "page" : undefined}>观看历史</a>
       <button className="pill" type="button" disabled={loggingOut} onClick={() => setDialog("password")}>修改密码</button>
       <button className="pill" type="button" disabled={loggingOut} onClick={async () => {
         // 用户主动退出时记录身份代次；验证、退出及收尾均只作用于这一代会话。
@@ -194,7 +199,7 @@ export function App() {
     if (!anchor || anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) return;
     const target = new URL(anchor.href);
     if (target.origin !== window.location.origin || target.hash) return;
-    if (target.pathname !== "/" && target.pathname !== "/browse" && !/^\/(movies|series)\/[^/]+(?:\/play(?:\/[^/]+)?)?\/?$/.test(target.pathname)) return;
+    if (target.pathname !== "/" && target.pathname !== "/browse" && target.pathname !== "/history" && !/^\/(movies|series)\/[^/]+(?:\/play(?:\/[^/]+)?)?\/?$/.test(target.pathname)) return;
     event.preventDefault();
     navigate(target.pathname + target.search);
   }
@@ -208,7 +213,16 @@ export function App() {
         ? <BrowsePage search={url.search} navigate={navigate} account={account} basePath={url.pathname} /> : (
         <>
           <header className="public-header"><Brand />{account}</header>
-          {moviePlayerMatch && id ? <MoviePlayerPage key={`movie-player:${id}`} id={id} resume={url.searchParams.get("resume") === "1"} />
+          {url.pathname === "/history" ? <section className="watch-history" aria-labelledby="watch-history-title">
+            <div className="history-heading">
+              <h1 id="watch-history-title">观看历史</h1>
+              <a className="pill history-home" href="/"><span aria-hidden="true">←</span> 返回首页</a>
+            </div>
+            {authenticated && viewer.viewerId
+              ? <HistoryPage key={historyGeneration} viewerId={viewer.viewerId} isCurrent={historyIsCurrent} navigate={navigate} />
+              : <div className="empty-state"><p>{viewer.status === "loading" ? "正在确认登录状态…" : "请登录后查看观看历史。"}</p></div>}
+          </section>
+            : moviePlayerMatch && id ? <MoviePlayerPage key={`movie-player:${id}`} id={id} resume={url.searchParams.get("resume") === "1"} />
             : seriesPlayerMatch && id ? <SeriesPlayerPage key={`series-player:${id}`} id={id} episodeId={episodeId} navigate={navigate} resume={url.searchParams.get("resume") === "1"} />
             : detailsMatch && id ? detailsMatch[1] === "movies"
             ? <MovieDetails key={url.pathname} id={id} />

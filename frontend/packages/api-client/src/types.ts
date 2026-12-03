@@ -191,6 +191,22 @@ export interface ViewerProgressMergeResult {
 export interface ViewerProgressSnapshot {
   progress: ViewerProgressRecord[]; cursors: ViewerSeriesCursorRecord[]; results: ViewerProgressMergeResult[];
 }
+
+// 观看历史条目的通用字段，用来展示位置并按最后观看时间分组。
+interface ViewerHistoryEntry {
+  id: string; name: string; position_seconds: number; duration_seconds: number; updated_at: string;
+  poster_url: string | null; year: number | null;
+}
+
+// 单集保留精确的所属剧集与季集信息，用于构建续播地址。
+export type ViewerHistoryItem = ViewerHistoryEntry & (
+  { kind: "movie" } | { kind: "episode"; series_id: string; series_name: string; season_number: number; episode_number: number }
+);
+
+// 服务端已过滤的观看历史分页结果，供页面判断是否可以继续加载。
+export interface ViewerHistoryPage {
+  page: number; size: number; total: number; items: ViewerHistoryItem[];
+}
 // 管理用户列表中单个普通用户的版本和会话摘要。
 export interface ViewerUserSummary {
   id: string; username: string; version: number; created_at: string;

@@ -2,6 +2,109 @@ import { expect, test } from "@playwright/test";
 import { request as rawRequest } from "node:http";
 import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createPublishableSeries, createSeriesDraftWithMedia, video, type Movie, type Series } from "./helpers";
 
+// 用两个独立浏览器会话验证不同日期的同步记录共用最近观看网格，并能恢复单集播放位置。
+test("viewer watch history resumes the synced episode across devices", async ({ browser, playwright }) => {
+  const admin = await AdminApi.login(playwright);
+  const first = await browser.newContext({ timezoneId: "UTC", extraHTTPHeaders: { Origin: baseURL } });
+  const second = await browser.newContext({ timezoneId: "UTC", extraHTTPHeaders: { Origin: baseURL } });
+  try {
+    const password = "history-viewer-password";
+    const user = await admin.createUser(`history-viewer-${Date.now()}`, password);
+    const movie = await createPublishableMovie(admin, `History Movie ${Date.now()}`);
+    const series = await createPublishableSeries(admin, `History Series ${Date.now()}`);
+    const episode = series.seasons[0].episodes[0];
+    for (const context of [first, second]) {
+      expect((await context.request.post(`${baseURL}/api/viewer/login`, { data: { username: user.username, password } })).ok()).toBe(true);
+    }
+    const session = await (await first.request.get(`${baseURL}/api/viewer/session`)).json();
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    expect((await first.request.put(`${baseURL}/api/viewer/progress/movie/${movie.id}`, {
+      headers: { "x-csrf-token": session.csrf_token },
+      data: { position_seconds: 0.2, duration_seconds: 1, completed: false, updated_at: yesterday },
+    })).ok()).toBe(true);
+    const path = `/series/${series.id}/play/${episode.id}`;
+    const player = await first.newPage();
+    await player.goto(baseURL + path);
+    const source = player.getByTestId("native-video");
+    await expect.poll(() => source.evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThan(0);
+    // 真实播放后暂停，使原生播放器向服务端同步一个未完成位置。
+    await source.evaluate(async (video: HTMLVideoElement) => {
+      video.muted = true;
+      await video.play();
+      video.currentTime = video.duration / 2;
+      video.pause();
+    });
+    await expect.poll(async () => {
+      const result = await (await first.request.get(`${baseURL}/api/viewer/progress`)).json();
+      return result.progress.find((item: { id: string }) => item.id === episode.id)?.position_seconds ?? 0;
+    }).toBeGreaterThan(0);
+    const canonical = await (await first.request.get(`${baseURL}/api/viewer/progress`)).json();
+    const saved = canonical.progress.find((item: { id: string }) => item.id === episode.id);
+    const percent = Math.floor(saved.position_seconds / saved.duration_seconds * 100);
+    const history = await second.newPage();
+    // 在播放器加载前捕获实际跳转位置，区分从零开始播放和带进度续播。
+    await history.addInitScript(() => {
+      document.addEventListener("seeking", (event) => {
+        if (event.target instanceof HTMLVideoElement) event.target.dataset.seekPosition = String(event.target.currentTime);
+      }, true);
+    });
+    await history.goto(`${baseURL}/history`);
+    const grid = history.getByRole("list", { name: "未播完的影片" });
+    await expect(grid.getByRole("button")).toHaveCount(2);
+    await expect(grid.getByRole("button").first()).toHaveAccessibleName(new RegExp(series.name));
+    await expect(history.getByRole("heading", { level: 2 })).toHaveCount(0);
+    const movieEntry = grid.getByRole("button", { name: new RegExp(movie.name) });
+    await expect(movieEntry.getByRole("img", { name: `${movie.name}海报` })).toHaveAttribute("src", movie.poster!.url);
+    await expect(movieEntry.getByText("已观看 20%", { exact: true })).toBeVisible();
+    await expect(movieEntry.locator(".mh-poster-card__frame").getByText(yesterday.slice(0, 10), { exact: true })).toBeVisible();
+    const entry = grid.getByRole("button", { name: new RegExp(series.name) });
+    const frame = entry.locator(".mh-poster-card__frame");
+    const poster = frame.getByRole("img", { name: `${series.name}海报` });
+    await expect(poster).toHaveAttribute("src", series.poster!.url);
+    await expect.poll(() => poster.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    const progressBadge = frame.getByText(`已观看 ${percent}%`, { exact: true });
+    const watchDate = frame.getByText(saved.updated_at.slice(0, 10), { exact: true });
+    await expect(progressBadge).toBeVisible();
+    await expect(watchDate).toBeVisible();
+    // 验证日期与观看百分比分别位于海报的左上和右下。
+    const bounds = (await frame.boundingBox())!;
+    const badge = (await progressBadge.boundingBox())!;
+    const dateBadge = (await watchDate.boundingBox())!;
+    expect(dateBadge.x - bounds.x).toBeCloseTo(9, 0);
+    expect(dateBadge.y - bounds.y).toBeCloseTo(9, 0);
+    expect(bounds.x + bounds.width - (badge.x + badge.width)).toBeCloseTo(9, 0);
+    expect(bounds.y + bounds.height - (badge.y + badge.height)).toBeCloseTo(9, 0);
+    // 窄屏沿用两列，季集与单集名允许换行并保持完整可读。
+    await history.setViewportSize({ width: 320, height: 780 });
+    const detailsFit = await entry.locator(".mh-poster-card__meta").evaluate((label) => label.scrollWidth <= label.clientWidth);
+    expect(detailsFit).toBe(true);
+    await entry.click();
+    await expect(history).toHaveURL(baseURL + path + "?resume=1");
+    const resumed = history.getByTestId("native-video");
+    await expect.poll(async () => {
+      const resumedAt = await resumed.evaluate((video: HTMLVideoElement) => Number(video.dataset.seekPosition));
+      return Math.abs(resumedAt - saved.position_seconds);
+    }).toBeLessThan(0.05);
+    // 让第二台设备播完并确认服务器收到了完成状态，再验证历史隐藏这一集。
+    await resumed.evaluate(async (video: HTMLVideoElement) => {
+      if (!video.ended) { video.muted = true; await video.play(); }
+    });
+    await expect.poll(async () => {
+      const result = await (await second.request.get(`${baseURL}/api/viewer/progress`)).json();
+      return result.progress.find((item: { id: string }) => item.id === episode.id)?.completed;
+    }).toBe(true);
+    await history.getByRole("link", { name: "观看历史" }).click();
+    await expect(history.getByRole("button", { name: new RegExp(movie.name) })).toBeVisible();
+    await expect(entry).toHaveCount(0);
+    await history.getByRole("link", { name: "返回首页" }).click();
+    await expect(history).toHaveURL(baseURL + "/");
+  } finally {
+    await first.close();
+    await second.close();
+    await admin.dispose();
+  }
+});
+
 // 模拟真实媒体服务短暂失败，页面应解释中文原因，并在人工重载后重新播放。
 for (const kind of ["movie", "episode"] as const) {
 // 两种内容使用同一恢复机制，浏览器必须验证实际媒体请求而非仅模拟事件。

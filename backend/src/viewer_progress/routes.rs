@@ -1,10 +1,10 @@
-use super::{dto::*, service};
+use super::{dto::*, history, service};
 use crate::{auth::AuthState, route_params::parse_uuid, viewer_auth};
 use axum::{
     Extension, Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, Request, State},
     http::StatusCode,
-    middleware,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
@@ -44,6 +44,14 @@ impl IntoResponse for ProgressError {
 
 /// 构建普通用户观看进度路由，并复用现有会话、同源和 CSRF 中间件。
 pub fn router(state: AuthState) -> Router {
+    let history = Router::new()
+        .route("/api/viewer/history", get(read_history))
+        .route_layer(middleware::from_fn(require_expected_viewer))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            viewer_auth::routes::require_session,
+        ))
+        .layer(middleware::map_response(private_history));
     Router::new()
         .route("/api/viewer/progress", get(read))
         .route("/api/viewer/progress/merge", post(merge))
@@ -51,11 +59,55 @@ pub fn router(state: AuthState) -> Router {
             "/api/viewer/progress/{kind}/{id}",
             put(write).delete(remove),
         )
+        .route_layer(middleware::from_fn(require_expected_viewer))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             viewer_auth::routes::require_session,
         ))
+        .merge(history)
         .with_state(state)
+}
+
+/// 将客户端期望账号和已认证会话比较，避免跨标签页切换时读取或写入其他账号。
+async fn require_expected_viewer(
+    Extension(current): Extension<viewer_auth::session::CurrentSession>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Some(expected) = request.headers().get("x-viewer-id")
+        && expected
+            .to_str()
+            .ok()
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            != Some(current.viewer.id)
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error":"viewer session changed"})),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+/// 为观看历史额外标记私有缓存策略。
+async fn private_history(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
+/// 从当前普通用户会话读取历史，查询参数只决定页码。
+async fn read_history(
+    State(state): State<AuthState>,
+    Extension(current): Extension<viewer_auth::session::CurrentSession>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<HistoryPage>, ProgressError> {
+    Ok(Json(
+        history::list(&state.db, current.viewer.id, query.page.unwrap_or(1)).await?,
+    ))
 }
 
 /// 读取当前普通用户规范进度快照。

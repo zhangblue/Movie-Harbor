@@ -1,4 +1,5 @@
 use chrono::{DateTime, FixedOffset};
+use sea_orm::FromQueryResult;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -118,4 +119,52 @@ pub struct ProgressSnapshot {
     pub progress: Vec<ProgressRecord>,
     pub cursors: Vec<CursorRecord>,
     pub results: Vec<MergeItemResult>,
+}
+
+#[derive(Debug, Deserialize)]
+/// 解析观看历史页码，缺省时从第一天的最新记录开始。
+pub struct HistoryQuery {
+    pub page: Option<u64>,
+}
+
+#[derive(Debug, Serialize, FromQueryResult)]
+/// 返回可续播视频及显示所需元数据，单集额外提供所属剧集与季集编号。
+pub struct HistoryItem {
+    pub kind: String,
+    pub id: Uuid,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season_number: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_number: Option<i32>,
+    pub year: Option<i32>,
+    #[serde(rename = "poster_url", serialize_with = "serialize_history_poster")]
+    pub poster_storage_key: Option<String>,
+    pub position_seconds: f64,
+    pub duration_seconds: f64,
+    pub updated_at: DateTime<FixedOffset>,
+}
+
+/// 将历史查询得到的海报键序列化为受控媒体地址，无效或缺失的键返回空值。
+fn serialize_history_poster<S: serde::Serializer>(
+    storage_key: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    storage_key
+        .as_deref()
+        .and_then(|key| crate::media::path::controlled_media_url(key, "poster"))
+        .serialize(serializer)
+}
+
+#[derive(Debug, Serialize)]
+/// 返回过滤后的历史记录总数、分页信息和当前页数据。
+pub struct HistoryPage {
+    pub page: u64,
+    pub size: i64,
+    pub total: i64,
+    pub items: Vec<HistoryItem>,
 }

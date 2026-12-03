@@ -137,6 +137,158 @@ async fn credentials(app: &Router, username: &str) -> (String, String) {
     (cookie, session["csrf_token"].as_str().unwrap().to_owned())
 }
 
+/// 验证观看历史经过账号、可播放状态和完成记录过滤后才分页。
+#[tokio::test]
+async fn history_returns_only_current_viewers_resumable_records() {
+    let (db, app) = setup().await;
+    let path = "/api/viewer/history";
+    let anonymous = request(&app, "GET", path, json!(null), None, None).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let admin = request(
+        &app,
+        "POST",
+        "/api/admin/login",
+        json!({"name":"Admin","password":"admin-password"}),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(admin.status(), StatusCode::OK);
+    let admin_cookie = admin.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let history = request(&app, "GET", path, json!(null), Some(admin_cookie), None).await;
+    assert_eq!(history.status(), StatusCode::UNAUTHORIZED);
+    let (summer, _) = credentials(&app, "Summer").await;
+    let (winter, _) = credentials(&app, "Winter").await;
+    db.execute_unprepared(r#"
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose) VALUES
+ ('90000000-0000-0000-0000-000000000004', 'poster/ab/ab000000000000000000000000000001.webp', 'movie.webp', 'image/webp', 10, 'poster'),
+ ('90000000-0000-0000-0000-000000000005', 'poster/cd/cd000000000000000000000000000001.webp', 'series.webp', 'image/webp', 10, 'poster');
+UPDATE movie SET poster_asset_id = '90000000-0000-0000-0000-000000000004', year = 2025;
+UPDATE series SET poster_asset_id = '90000000-0000-0000-0000-000000000005';
+INSERT INTO viewer_playback_progress
+ (id, viewer_user_id, movie_id, episode_id, position_seconds, duration_seconds, completed, client_updated_at)
+VALUES
+ (gen_random_uuid(), '30000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', NULL, 63, 100, false, NOW()),
+ (gen_random_uuid(), '30000000-0000-0000-0000-000000000001', NULL, '22000000-0000-0000-0000-000000000001', 100, 100, true, NOW()),
+ (gen_random_uuid(), '30000000-0000-0000-0000-000000000001', NULL, '22000000-0000-0000-0000-000000000002', 20, 100, false, NOW()),
+ (gen_random_uuid(), '30000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', NULL, 9, 100, false, NOW());
+"#).await.unwrap();
+    let response = request(&app, "GET", path, json!(null), Some(&summer), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
+    let history = body(response).await;
+    assert_eq!(history["total"], 2);
+    assert_eq!(history["size"], 20);
+    let items = history["items"].as_array().unwrap();
+    let episode = items.iter().find(|item| item["kind"] == "episode").unwrap();
+    assert_eq!(episode["series_name"], "Series");
+    assert_eq!(episode["episode_number"], 2);
+    assert_eq!(
+        episode["poster_url"],
+        "/media/poster/cd/cd000000000000000000000000000001.webp"
+    );
+    let movie = items.iter().find(|item| item["kind"] == "movie").unwrap();
+    assert_eq!(movie["position_seconds"], 63.0);
+    assert_eq!(movie["year"], 2025);
+    assert_eq!(
+        movie["poster_url"],
+        "/media/poster/ab/ab000000000000000000000000000001.webp"
+    );
+    assert!(movie.get("poster_storage_key").is_none());
+    let history = body(request(&app, "GET", path, json!(null), Some(&winter), None).await).await;
+    assert_eq!(history["total"], 1);
+    assert_eq!(history["items"][0]["position_seconds"], 9.0);
+    // 模拟标签页界面还属于 Summer，但浏览器已经携带 Winter 的会话。
+    for path in ["/api/viewer/history", "/api/viewer/progress"] {
+        let request = Request::builder()
+            .uri(path)
+            .header("host", "harbor.test")
+            .header("cookie", &winter)
+            .header("x-viewer-id", "30000000-0000-0000-0000-000000000001")
+            .body(Body::empty())
+            .unwrap();
+        let mismatch = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(mismatch.status(), StatusCode::CONFLICT);
+        assert!(body(mismatch).await.get("items").is_none());
+    }
+    let invalid = request(
+        &app,
+        "GET",
+        "/api/viewer/history?page=0",
+        json!(null),
+        Some(&summer),
+        None,
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let empty = body(
+        request(
+            &app,
+            "GET",
+            "/api/viewer/history?page=2",
+            json!(null),
+            Some(&summer),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(empty["total"], 2);
+    assert_eq!(empty["items"], json!([]));
+}
+
+/// 验证归档和移除记录不会占用分页名额，同时间按进度行 ID 稳定排序。
+#[tokio::test]
+async fn history_paginates_after_visibility_filters() {
+    let (db, app) = setup().await;
+    let (cookie, _) = credentials(&app, "Summer").await;
+    db.execute_unprepared(r#"
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+ SELECT md5('asset-' || n)::uuid, 'video/ab/test-' || n || '.mp4', 'test.mp4', 'video/mp4', 10, 'video'
+ FROM generate_series(1, 21) n;
+INSERT INTO movie (id, name, status, video_asset_id, published_at)
+ SELECT md5('movie-' || n)::uuid, 'History ' || n, 'published', md5('asset-' || n)::uuid, NOW()
+ FROM generate_series(1, 21) n;
+INSERT INTO viewer_playback_progress
+ (id, viewer_user_id, movie_id, position_seconds, duration_seconds, completed, client_updated_at)
+ SELECT ('a0000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+ '30000000-0000-0000-0000-000000000001', md5('movie-' || n)::uuid, 10, 100, false, NOW()
+ FROM generate_series(1, 21) n;
+INSERT INTO viewer_playback_progress
+ (id, viewer_user_id, episode_id, position_seconds, duration_seconds, completed, client_updated_at)
+ SELECT gen_random_uuid(), '30000000-0000-0000-0000-000000000001', id, 10, 100, false, NOW()
+ FROM episode;
+UPDATE episode SET status = 'archived' WHERE number = 1;
+INSERT INTO viewer_playback_removal (id, viewer_user_id, series_id, removed_at)
+ VALUES (gen_random_uuid(), '30000000-0000-0000-0000-000000000001',
+ '20000000-0000-0000-0000-000000000001', NOW());
+"#).await.unwrap();
+    for (page, expected) in [(1, 20), (2, 1)] {
+        let path = format!("/api/viewer/history?page={page}");
+        let response = request(&app, "GET", &path, json!(null), Some(&cookie), None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let history = body(response).await;
+        assert_eq!(history["total"], 21);
+        let items = history["items"].as_array().unwrap();
+        assert_eq!(items.len(), expected);
+        assert!(items[0].get("poster_url").is_some_and(Value::is_null));
+        assert_eq!(
+            items[0]["name"],
+            if page == 1 { "History 1" } else { "History 21" }
+        );
+    }
+}
+
 /// 验证进度读取需要普通用户会话，写入还必须通过现有同源 CSRF 边界。
 #[tokio::test]
 async fn viewer_progress_requires_viewer_session_and_csrf() {

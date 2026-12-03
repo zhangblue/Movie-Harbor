@@ -84,7 +84,10 @@ export function saveProgress(key: PlaybackContentKey, position: number, duration
 // ended 事件保留完成记录，避免另一设备继续展示为未完成。
 export function completeProgress(key: PlaybackContentKey, position: number, duration: number, storage?: Storage, viewerId?: string, seriesId?: string) {
   if (!Number.isFinite(position) || !Number.isFinite(duration) || duration <= 0) return null;
-  const state = readState(storage, viewerId), updatedAt = Date.now();
+  const state = readState(storage, viewerId);
+  const finishedAt = Date.now();
+  // 暂停和播完可能发生在同一毫秒；完成记录必须比同毫秒的暂停记录更新才能同步。
+  const updatedAt = state.progress[key]?.updatedAt === finishedAt ? finishedAt + 1 : finishedAt;
   state.progress[key] = { position: Math.min(Math.max(position, 0), duration), duration, updatedAt, completed: true, ...(seriesId ? { seriesId } : {}) };
   writeState(state, storage, viewerId); return updatedAt;
 }
