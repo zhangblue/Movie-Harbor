@@ -51,7 +51,7 @@ find_release() {
 
 # 创建或更新草稿前检查本地附件，上传后逐个比对 GitHub 记录的摘要。
 upload_draft() {
-  local artifact_dir=$1 template_dir asset checksum existing release_id uploaded digest arch recorded
+  local artifact_dir=$1 template_dir asset checksum existing release_id uploaded digest arch recorded attempt
   local assets=() missing=()
   template_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   cd -- "$artifact_dir"
@@ -69,7 +69,13 @@ upload_draft() {
     sed -e "s|@REPOSITORY@|$GH_REPO|g" -e "s|@TAG@|$tag|g" -e "s|@VERSION@|$version|g" \
       "$template_dir/release-draft-notes.md" |
       gh release create "$tag" --verify-tag --draft --title "Movie Harbor $tag" --notes-file -
-    existing=$(find_release)
+    # 新草稿可能尚未出现在 Release 列表里，等待列表同步，不重复创建。
+    for ((attempt = 1; attempt <= 6; attempt++)); do
+      existing=$(find_release)
+      [[ "$existing" == null ]] || break
+      if (( attempt < 6 )); then sleep 2; fi
+    done
+    [[ "$existing" != null ]] || fail "Created draft is not yet visible for $tag; rerun the failed job"
   fi
   jq -e '.draft == true' <<<"$existing" >/dev/null || fail "Refusing to modify a published release: $tag"
   release_id=$(jq -er '.id' <<<"$existing")
