@@ -2,6 +2,83 @@ import { expect, test } from "@playwright/test";
 import { request as rawRequest } from "node:http";
 import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createPublishableSeries, createSeriesDraftWithMedia, video, type Movie, type Series } from "./helpers";
 
+// 用两个独立浏览器会话验证已同步的历史能按天展示并恢复真实单集播放位置。
+test("viewer watch history resumes the synced episode across devices", async ({ browser, playwright }) => {
+  const admin = await AdminApi.login(playwright);
+  const first = await browser.newContext({ timezoneId: "UTC", extraHTTPHeaders: { Origin: baseURL } });
+  const second = await browser.newContext({ timezoneId: "UTC", extraHTTPHeaders: { Origin: baseURL } });
+  try {
+    const password = "history-viewer-password";
+    const user = await admin.createUser(`history-viewer-${Date.now()}`, password);
+    const movie = await createPublishableMovie(admin, `History Movie ${Date.now()}`);
+    const series = await createPublishableSeries(admin, `History Series ${Date.now()}`);
+    const episode = series.seasons[0].episodes[0];
+    for (const context of [first, second]) {
+      expect((await context.request.post(`${baseURL}/api/viewer/login`, { data: { username: user.username, password } })).ok()).toBe(true);
+    }
+    const session = await (await first.request.get(`${baseURL}/api/viewer/session`)).json();
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    expect((await first.request.put(`${baseURL}/api/viewer/progress/movie/${movie.id}`, {
+      headers: { "x-csrf-token": session.csrf_token },
+      data: { position_seconds: 0.2, duration_seconds: 1, completed: false, updated_at: yesterday },
+    })).ok()).toBe(true);
+    const path = `/series/${series.id}/play/${episode.id}`;
+    const player = await first.newPage();
+    await player.goto(baseURL + path);
+    const source = player.getByTestId("native-video");
+    await expect.poll(() => source.evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThan(0);
+    // 真实播放后暂停，使原生播放器向服务端同步一个未完成位置。
+    await source.evaluate(async (video: HTMLVideoElement) => {
+      video.muted = true;
+      await video.play();
+      video.currentTime = video.duration / 2;
+      video.pause();
+    });
+    await expect.poll(async () => {
+      const result = await (await first.request.get(`${baseURL}/api/viewer/progress`)).json();
+      return result.progress.find((item: { id: string }) => item.id === episode.id)?.position_seconds ?? 0;
+    }).toBeGreaterThan(0);
+    const canonical = await (await first.request.get(`${baseURL}/api/viewer/progress`)).json();
+    const saved = canonical.progress.find((item: { id: string }) => item.id === episode.id);
+    const percent = Math.floor(saved.position_seconds / saved.duration_seconds * 100);
+    const history = await second.newPage();
+    // 在播放器加载前捕获实际跳转位置，区分从零开始播放和带进度续播。
+    await history.addInitScript(() => {
+      document.addEventListener("seeking", (event) => {
+        if (event.target instanceof HTMLVideoElement) event.target.dataset.seekPosition = String(event.target.currentTime);
+      }, true);
+    });
+    await history.goto(`${baseURL}/history`);
+    await expect(history.getByRole("heading", { name: yesterday.slice(0, 10) })).toBeVisible();
+    await expect(history.getByRole("heading", { level: 2 })).toHaveCount(2);
+    await expect(history.getByRole("button", { name: new RegExp(movie.name) })).toContainText("已观看 20%");
+    const entry = history.getByRole("button", { name: new RegExp(series.name) });
+    await expect(entry).toContainText(`已观看 ${percent}%`);
+    await entry.click();
+    await expect(history).toHaveURL(baseURL + path + "?resume=1");
+    const resumed = history.getByTestId("native-video");
+    await expect.poll(async () => {
+      const resumedAt = await resumed.evaluate((video: HTMLVideoElement) => Number(video.dataset.seekPosition));
+      return Math.abs(resumedAt - saved.position_seconds);
+    }).toBeLessThan(0.05);
+    // 让第二台设备播完并确认服务器收到了完成状态，再验证历史隐藏这一集。
+    await resumed.evaluate(async (video: HTMLVideoElement) => {
+      if (!video.ended) { video.muted = true; await video.play(); }
+    });
+    await expect.poll(async () => {
+      const result = await (await second.request.get(`${baseURL}/api/viewer/progress`)).json();
+      return result.progress.find((item: { id: string }) => item.id === episode.id)?.completed;
+    }).toBe(true);
+    await history.getByRole("link", { name: "观看历史" }).click();
+    await expect(history.getByRole("button", { name: new RegExp(movie.name) })).toBeVisible();
+    await expect(entry).toHaveCount(0);
+  } finally {
+    await first.close();
+    await second.close();
+    await admin.dispose();
+  }
+});
+
 // 模拟真实媒体服务短暂失败，页面应解释中文原因，并在人工重载后重新播放。
 for (const kind of ["movie", "episode"] as const) {
 // 两种内容使用同一恢复机制，浏览器必须验证实际媒体请求而非仅模拟事件。

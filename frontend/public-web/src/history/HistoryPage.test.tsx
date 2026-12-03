@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "../app/App";
 import { deferred, json, series } from "../test/fixtures";
+import { getProgress, markProgressRemoved, saveProgress } from "../player/progressStore";
 
 // 模拟两个本地日期上的同步进度，包含接近片尾的具体单集。
 const episode = {
@@ -91,6 +92,33 @@ it("opens the exact episode for resume", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /回声/ }));
   await screen.findByRole("link", { name: "观看历史" });
   await vi.waitFor(() => expect(location.pathname + location.search).toBe("/series/series-1/play/episode-1?resume=1"));
+});
+
+// 验证续播复核保留较新的本机位置，即使本机记录还没同步。
+it("keeps a newer local playback position on resume", async () => {
+  server();
+  window.history.replaceState(null, "", "/history");
+  render(<App />);
+  const entry = await screen.findByRole("button", { name: /回声/ });
+  vi.spyOn(Date, "now").mockReturnValueOnce(Date.parse(episode.updated_at) + 1_000);
+  saveProgress("episode:episode-1", 70, 100, undefined, "history-viewer", "series-1");
+  fireEvent.click(entry);
+  await waitFor(() => expect(location.pathname).toContain("/play/episode-1"));
+  expect(getProgress("episode:episode-1", undefined, "history-viewer")?.position).toBe(70);
+});
+
+// 验证较新的本地整剧移除不会被服务器缓存中的旧单集重建。
+it("does not restore an episode after a newer local series removal", async () => {
+  server();
+  window.history.replaceState(null, "", "/history");
+  render(<App />);
+  const entry = await screen.findByRole("button", { name: /回声/ });
+  vi.spyOn(Date, "now").mockReturnValueOnce(Date.parse(episode.updated_at) + 1_000);
+  markProgressRemoved("series", "series-1", undefined, "history-viewer");
+  fireEvent.click(entry);
+  expect(await screen.findByText("观看记录已更新")).toBeInTheDocument();
+  expect(location.pathname).toBe("/history");
+  expect(getProgress("episode:episode-1", undefined, "history-viewer")).toBeNull();
 });
 
 // 验证另一设备已完成的条目不再导航到播放器。
