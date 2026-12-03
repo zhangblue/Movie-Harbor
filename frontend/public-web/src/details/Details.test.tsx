@@ -19,7 +19,7 @@ it.each([
   const heading = await screen.findByRole("heading", { level: 1, name: detail.name });
   const back = screen.getByRole("link", { name: "返回首页" });
   expect(back).toHaveClass("pill");
-  expect(back).toHaveTextContent("← 返回首页");
+  expect(back).toHaveTextContent(/^返回首页$/);
   expect(heading.closest(".page-heading")).toContainElement(back);
   fireEvent.click(back);
   expect(window.location.pathname).toBe("/");

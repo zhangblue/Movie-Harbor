@@ -156,6 +156,9 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 .page-heading__copy { min-width: 0; }
 .page-heading__back { flex: none; white-space: nowrap; }
 .watch-history > button { margin-top: 1.5rem; }
+.history-search { display: flex; align-items: end; gap: 8px; margin-bottom: 1.25rem; }
+.history-search > label { flex: 0 1 280px; }
+.history-search > button { flex: none; }
 
 .history-entry {
   display: flex;
@@ -177,9 +180,17 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 .history-entry__copy .mh-poster-card__meta { display: block; margin: 4px 0 0; overflow-wrap: anywhere; }
 .history-entry:disabled:hover { transform: none; }
 
-.history-date, .history-progress {
+.history-poster-footer {
   position: absolute;
+  inset: auto 9px 9px;
   z-index: 1;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.history-date, .history-progress {
   padding: 2px 7px;
   border: 1px solid #95a9c96b;
   border-radius: 6px;
@@ -192,5 +203,12 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
   white-space: nowrap;
 }
 
-.history-date { top: 9px; left: 9px; }
-.history-progress { right: 9px; bottom: 9px; min-width: 2.85rem; }
+.history-date { flex: none; }
+.history-progress { min-width: 2.85rem; }
+.history-entry .privacy-badge { z-index: 1; }
+
+@media (max-width: 375px) {
+  .history-poster-footer { inset-inline: 6px; }
+  .history-date, .history-progress { padding-inline: 4px; font-size: 0.7rem; }
+  .history-progress { min-width: 0; white-space: normal; }
+}

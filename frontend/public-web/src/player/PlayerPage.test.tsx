@@ -58,7 +58,7 @@ it("opens movie playback from details, preserves back navigation, and uses the p
   const back = await screen.findByRole("link", { name: "返回电影详情" });
   expect(back).toHaveAttribute("href", "/movies/movie-1");
   expect(back).toHaveClass("pill");
-  expect(back).toHaveTextContent("← 返回电影详情");
+  expect(back).toHaveTextContent(/^返回电影详情$/);
   expect(screen.getByRole("heading", { level: 1, name: movie.name }).closest(".page-heading")).toContainElement(back);
   expect(screen.getByTestId("native-video")).toHaveAttribute("src", "/media/video-1");
   expect(screen.queryByText(/字幕|转码/)).not.toBeInTheDocument();
@@ -190,7 +190,7 @@ it("deep-links to the recent episode, keeps episode keys isolated, and navigates
   const back = screen.getByRole("link", { name: "返回剧集详情" });
   expect(back).toHaveAttribute("href", "/series/series-1");
   expect(back).toHaveClass("pill");
-  expect(back).toHaveTextContent("← 返回剧集详情");
+  expect(back).toHaveTextContent(/^返回剧集详情$/);
   expect(heading.closest(".page-heading")).toContainElement(back);
   await waitFor(() => expect(window.location.pathname).toBe("/series/series-1/play/ep-2"));
   expect(screen.getByRole("button", { name: "下一集：第 1 集 · 归途" })).toBeEnabled();
@@ -290,11 +290,12 @@ it("shows explicit readiness and playback error messages", async () => {
   expect(screen.getByRole("button", { name: "重新加载视频" })).toBeEnabled();
 });
 
-// 验证续播链接恢复该账号的位置，自动播放被拒绝仍能手动播放。
-it("resumes the signed-in account from a resume link even if autoplay is blocked", async () => {
+// 验证续播链接只定位；用户手动播放后才保存新的观看进度。
+it("seeks to signed-in history progress and waits for manual playback", async () => {
   window.history.replaceState(null, "", "/movies/movie-1/play?resume=1");
   saveProgress("movie:movie-1", 25, 200, undefined, "viewer");
-  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
+  const saved = getProgress("movie:movie-1", undefined, "viewer");
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   // 会话与详情分别由现有 API 路径返回。
   vi.stubGlobal("fetch", (input: string) => Promise.resolve(input.endsWith("/api/viewer/session")
     ? json({ viewer_id: "viewer", username: "Summer", csrf_token: "csrf" }) : json(movie)));
@@ -304,7 +305,14 @@ it("resumes the signed-in account from a resume link even if autoplay is blocked
   fireEvent.loadedMetadata(video);
   expect(video.currentTime).toBe(25);
   fireEvent.loadedMetadata(video);
-  expect(play).toHaveBeenCalledOnce();
+  expect(play).not.toHaveBeenCalled();
   expect(video.controls).toBe(true);
   expect(screen.queryByRole("button", { name: "继续播放" })).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
+  fireEvent.timeUpdate(video);
+  expect(getProgress("movie:movie-1", undefined, "viewer")).toEqual(saved);
+  fireEvent.play(video);
+  setMediaTime(video, 40, 200);
+  fireEvent.pause(video);
+  expect(getProgress("movie:movie-1", undefined, "viewer")?.position).toBe(40);
 });

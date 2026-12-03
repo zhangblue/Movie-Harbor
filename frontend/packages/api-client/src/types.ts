@@ -192,10 +192,10 @@ export interface ViewerProgressSnapshot {
   progress: ViewerProgressRecord[]; cursors: ViewerSeriesCursorRecord[]; results: ViewerProgressMergeResult[];
 }
 
-// 观看历史条目的通用字段，用来展示位置并按最后观看时间分组。
+// 观看历史条目的通用字段，用于展示海报、访问范围和最近观看进度。
 interface ViewerHistoryEntry {
   id: string; name: string; position_seconds: number; duration_seconds: number; updated_at: string;
-  poster_url: string | null; year: number | null;
+  poster_url: string | null; year: number | null; is_private: boolean;
 }
 
 // 单集保留精确的所属剧集与季集信息，用于构建续播地址。

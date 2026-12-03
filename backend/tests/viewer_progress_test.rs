@@ -169,7 +169,7 @@ INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, p
  ('90000000-0000-0000-0000-000000000004', 'poster/ab/ab000000000000000000000000000001.webp', 'movie.webp', 'image/webp', 10, 'poster'),
  ('90000000-0000-0000-0000-000000000005', 'poster/cd/cd000000000000000000000000000001.webp', 'series.webp', 'image/webp', 10, 'poster');
 UPDATE movie SET poster_asset_id = '90000000-0000-0000-0000-000000000004', year = 2025;
-UPDATE series SET poster_asset_id = '90000000-0000-0000-0000-000000000005';
+UPDATE series SET poster_asset_id = '90000000-0000-0000-0000-000000000005', is_private = true;
 INSERT INTO viewer_playback_progress
  (id, viewer_user_id, movie_id, episode_id, position_seconds, duration_seconds, completed, client_updated_at)
 VALUES
@@ -192,6 +192,7 @@ VALUES
     let items = history["items"].as_array().unwrap();
     let episode = items.iter().find(|item| item["kind"] == "episode").unwrap();
     assert_eq!(episode["series_name"], "Series");
+    assert_eq!(episode["is_private"], true);
     assert_eq!(episode["episode_number"], 2);
     assert_eq!(
         episode["poster_url"],
@@ -200,6 +201,7 @@ VALUES
     let movie = items.iter().find(|item| item["kind"] == "movie").unwrap();
     assert_eq!(movie["position_seconds"], 63.0);
     assert_eq!(movie["year"], 2025);
+    assert_eq!(movie["is_private"], false);
     assert_eq!(
         movie["poster_url"],
         "/media/poster/ab/ab000000000000000000000000000001.webp"
@@ -208,6 +210,25 @@ VALUES
     let history = body(request(&app, "GET", path, json!(null), Some(&winter), None).await).await;
     assert_eq!(history["total"], 1);
     assert_eq!(history["items"][0]["position_seconds"], 9.0);
+    // 仅匹配整部剧的片名，并继续隔离账号和已完成的单集。
+    for (query, expected) in [("%20eRIe%20", 1), ("Episode", 0), ("%25", 0), ("%20", 2)] {
+        let filtered = body(
+            request(
+                &app,
+                "GET",
+                &format!("{path}?q={query}"),
+                json!(null),
+                Some(&summer),
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(filtered["total"], expected);
+        if expected == 1 {
+            assert_eq!(filtered["items"][0]["episode_number"], 2);
+        }
+    }
     // 模拟标签页界面还属于 Summer，但浏览器已经携带 Winter 的会话。
     for path in ["/api/viewer/history", "/api/viewer/progress"] {
         let request = Request::builder()
@@ -287,6 +308,21 @@ INSERT INTO viewer_playback_removal (id, viewer_user_id, series_id, removed_at)
             if page == 1 { "History 1" } else { "History 21" }
         );
     }
+    // 第 21 条命中应出现在搜索后的第一页，并且总数只包含命中记录。
+    let filtered = body(
+        request(
+            &app,
+            "GET",
+            "/api/viewer/history?q=history%2021",
+            json!(null),
+            Some(&cookie),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["items"][0]["name"], "History 21");
 }
 
 /// 验证进度读取需要普通用户会话，写入还必须通过现有同源 CSRF 边界。

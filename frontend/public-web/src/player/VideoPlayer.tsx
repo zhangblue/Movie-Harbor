@@ -18,7 +18,6 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
   const lastSavedAt = useRef(Date.now());
   const savedProgress = useRef(getProgress(contentKey, undefined, viewerId));
   const canPersist = useRef(savedProgress.current === null);
-  const autoplayPending = useRef(Boolean(viewerId && resume && savedProgress.current));
   const completed = useRef(savedProgress.current?.completed ?? false);
   const lastPosition = useRef(savedProgress.current?.position ?? 0);
   const lastDuration = useRef(savedProgress.current?.duration ?? 0);
@@ -63,7 +62,7 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
   // 手动重试先保存位置，再交给恢复流程复核权限；真正 load 前才登记待恢复位置。
   const retryPlayback = () => {
     captureRecoveryPosition();
-    recovery.retry(() => { restorePosition.current = lastPosition.current; autoplayPending.current = false; });
+    recovery.retry(() => { restorePosition.current = lastPosition.current; });
   };
 
   // 在元数据可用且选择继续播放时恢复保存位置，并限制在视频时长内。
@@ -128,22 +127,14 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
           if (!Number.isFinite(video.duration) || video.duration <= 0) return;
           if (resumeChoice !== "pending") {
             video.currentTime = Math.max(0, Math.min(restorePosition.current, video.duration));
-            // 续播链接已代表明确的继续选择；首次加载失败后改为手动播放也必须重新允许保存。
-            canPersist.current = true;
           }
           restorePosition.current = null;
           recovery.restored();
           return;
         }
-        // 元数据给出真实时长后才恢复位置；用户未选择继续时保留默认播放起点。
+        // 元数据给出真实时长后只恢复位置，等用户通过原生控件开始播放。
         if (resumeChoice !== "continue" || !savedProgress.current) return;
         restoreSavedPosition(event.currentTarget);
-        // 携带 resume=1 的续播入口定位完成后尝试播放；浏览器拦截时仍可手动开始。
-        if (autoplayPending.current) {
-          autoplayPending.current = false;
-          canPersist.current = true;
-          void event.currentTarget.play().catch(() => {});
-        }
       }}
       onTimeUpdate={() => {
         rememberPosition();
@@ -151,7 +142,11 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
         if (Date.now() - lastSavedAt.current >= 5_000) persist();
       }}
       onPause={() => { rememberPosition(); persist(); }}
-      onPlay={() => { completed.current = false; }}
+      onPlay={() => {
+        // 历史入口只定位，实际开始播放后才允许记录新的观看时间和进度。
+        if (resumeChoice === "continue") canPersist.current = true;
+        completed.current = false;
+      }}
       onEnded={(event) => {
         // 重载尚未恢复的位置和错误事件不能制造虚假的“已看完”记录。
         if (recovery.blocksProgress.current || restorePosition.current !== null || !canPersist.current || event.currentTarget.error) return;

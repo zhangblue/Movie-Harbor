@@ -215,7 +215,7 @@ export function App() {
         <>
           <header className="public-header"><Brand />{account}</header>
           {url.pathname === "/history" ? <section className="watch-history" aria-labelledby="watch-history-title">
-            <PageHeading title="观看历史" titleId="watch-history-title" backHref="/" backLabel="返回首页" />
+            <PageHeading title="观看历史" titleId="watch-history-title" backHref="/" backLabel="返回首页" showBackArrow />
             {authenticated && viewer.viewerId
               ? <HistoryPage key={historyGeneration} viewerId={viewer.viewerId} isCurrent={historyIsCurrent} navigate={navigate} />
               : <div className="empty-state"><p>{viewer.status === "loading" ? "正在确认登录状态…" : "请登录后查看观看历史。"}</p></div>}
