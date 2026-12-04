@@ -19,3 +19,8 @@ export function canAct(value: SeriesResponse | EpisodeResponse, action: "edit" |
 export function canChangeSeason(series: SeriesResponse, season: SeasonResponse, action: "edit" | "delete") {
   return knownStatus(series.status) && season.episodes.every((e) => e.status === "draft" || e.status === "archived") && permits(season, action);
 }
+
+// 修改显示名称时只检查编辑权限，已发布单集仍锁定季序号和删除。
+export function canRenameSeason(series: SeriesResponse, season: SeasonResponse) {
+  return knownStatus(series.status) && permits(season, "edit");
+}

@@ -71,6 +71,8 @@ pub fn route_allowed(method: &Method, path: &str) -> bool {
         },
         Method::PATCH => match segments.as_slice() {
             ["movies" | "series", id] => uuid(id),
+            // MCP 只能走季名专用路由，后台的完整季更新仍要求管理员会话。
+            ["series", series, "seasons", season, "name"] => uuid(series) && uuid(season),
             ["series", series, "seasons", season, "episodes", episode] => {
                 uuid(series) && uuid(season) && uuid(episode)
             }

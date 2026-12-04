@@ -1,6 +1,6 @@
 import { ApiError, getViewerProgress, listViewerHistory, type ViewerHistoryItem, type ViewerHistoryPage } from "@movie-harbor/api-client";
 import { useEffect, useRef, useState } from "react";
-import { PosterFrame } from "@movie-harbor/ui";
+import { PosterFrame, seasonDisplayName } from "@movie-harbor/ui";
 import { PosterPrivacyBadge } from "../app/PosterPrivacyBadge";
 import { useViewer } from "../auth/ViewerContext";
 import { playbackPath } from "../player/playbackPath";
@@ -164,7 +164,7 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
         const percent = Math.min(99, Math.floor(item.position_seconds / item.duration_seconds * 100));
         const title = item.kind === "episode" ? item.series_name : item.name;
         const details = item.kind === "episode"
-          ? `第 ${item.season_number} 季 · 第 ${item.episode_number} 集 · ${item.name}`
+          ? `${seasonDisplayName(item.season_number, item.season_name)} · 第 ${item.episode_number} 集 · ${item.name}`
           : `电影 · ${item.year ?? "年份未知"}`;
         const progressLabel = percent < 1 ? "已观看不到 1%" : `已观看 ${percent}%`;
         const watchDate = formatWatchDate(item.updated_at);

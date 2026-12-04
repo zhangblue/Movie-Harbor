@@ -1,3 +1,4 @@
+import { seasonDisplayName } from "@movie-harbor/ui";
 import { useCallback, useState } from "react";
 import { getSeriesDetail } from "@movie-harbor/api-client";
 import { Loading, RequestError } from "../app/RequestState";
@@ -24,10 +25,10 @@ export function SeriesDetails({ id }: { id: string }) {
       <h2 id="episodes-title">剧集选集</h2>
       <div className="season-switch" role="group" aria-label="选择季">
         {seasons.map((item) => <button type="button" className={`pill${season?.id === item.id ? " is-active" : ""}`}
-          aria-pressed={season?.id === item.id} key={item.id} onClick={() => setSelectedSeason(item.id)}>第 {item.number} 季</button>)}
+          aria-pressed={season?.id === item.id} key={item.id} onClick={() => setSelectedSeason(item.id)}>{seasonDisplayName(item.number, item.name)}</button>)}
       </div>
-      {season && <h3>第 {season.number} 季</h3>}
-      {episodes.length ? <ol className="episode-list" aria-label={`第 ${season.number} 季单集`}>
+      {season && <h3>{seasonDisplayName(season.number, season.name)}</h3>}
+      {episodes.length ? <ol className="episode-list" aria-label={`${seasonDisplayName(season.number, season.name)}单集`}>
         {episodes.map((episode) => {
           const label = `第 ${episode.number} 集 · ${episode.name}`;
           const duration = durationLabel(episode.duration_seconds);

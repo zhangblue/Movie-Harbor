@@ -1,3 +1,4 @@
+import { seasonDisplayName } from "@movie-harbor/ui";
 import { useViewer } from "../auth/ViewerContext";
 import { useCallback, useEffect } from "react";
 import { getMovieDetail, getSeriesDetail, type SeriesDetail } from "@movie-harbor/api-client";
@@ -90,7 +91,7 @@ function LoadedSeriesPlayer({ detail, episodeId, navigate, resume }: {
     navigate(playbackPath({ kind: "episode", seriesId: detail.id, id: episode.id }));
   };
   return <section className="player-page">
-    <PageHeading title={`第 ${selected.number} 集 · ${selected.name}`} eyebrow={`${detail.name} · 第 ${selected.seasonNumber} 季`}
+    <PageHeading title={`第 ${selected.number} 集 · ${selected.name}`} eyebrow={`${detail.name} · ${seasonDisplayName(selected.seasonNumber, detail.seasons.find((season) => season.id === selected.seasonId)?.name)}`}
       backHref={`/series/${encodeURIComponent(detail.id)}`} backLabel="返回剧集详情" />
     <div className="player-layout">
       <div>

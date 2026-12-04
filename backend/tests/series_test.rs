@@ -902,6 +902,68 @@ async fn hierarchy_commands_scope_ids_and_serialize_duplicate_numbers() {
     );
 }
 
+/// 验证自定义季名的创建、旧请求保留、并发校验和清空。
+#[tokio::test]
+async fn season_display_name_can_be_set_preserved_and_cleared() {
+    let db = database().await;
+    let root = TempRoot::new();
+    let app = app::build(db, &config(root.as_ref())).await.unwrap();
+    let (cookie, csrf) = credentials(&app).await;
+    let series = create_series(&app, &cookie, &csrf, "Season labels").await;
+    let id = series["id"].as_str().unwrap();
+    let url = format!("/api/admin/series/{id}/seasons");
+    let created = write(
+        &app,
+        "POST",
+        &url,
+        json!({"version":1,"number":2,"name":" 彩蛋 "}),
+        &cookie,
+        &csrf,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = body(created).await;
+    assert_eq!(created["seasons"][0]["name"], "彩蛋");
+    let season_id = created["seasons"][0]["id"].as_str().unwrap();
+    let url = format!("{url}/{season_id}");
+    let renamed_number = write(
+        &app,
+        "PATCH",
+        &url,
+        json!({"version":2,"number":3}),
+        &cookie,
+        &csrf,
+    )
+    .await;
+    assert_eq!(renamed_number.status(), StatusCode::OK);
+    let renamed_number = body(renamed_number).await;
+    assert_eq!(renamed_number["seasons"][0]["number"], 3);
+    assert_eq!(renamed_number["seasons"][0]["name"], "彩蛋");
+    let stale = write(
+        &app,
+        "PATCH",
+        &url,
+        json!({"version":2,"number":3,"name":"花絮"}),
+        &cookie,
+        &csrf,
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let cleared = write(
+        &app,
+        "PATCH",
+        &url,
+        json!({"version":3,"number":3,"name":null}),
+        &cookie,
+        &csrf,
+    )
+    .await;
+    assert_eq!(cleared.status(), StatusCode::OK);
+    let cleared = body(cleared).await;
+    assert_eq!(cleared["seasons"][0]["name"], Value::Null);
+    assert_eq!(cleared["version"], 4);
+}
+
 // Catches treating a published series as fully frozen or failing to protect published seasons.
 #[tokio::test]
 /// 验证已发布剧集自身只读但可新增草稿子项。

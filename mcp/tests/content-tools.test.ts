@@ -13,8 +13,8 @@ test('catalog genre movie series episode tools advertise independent schemas and
   modules[1]!.registerGenreTools(server, client);
   modules[2]!.registerMovieTools(server, { client, allowedRoots: [] });
   modules[3]!.registerSeriesTools(server, client);
-  assert.deepEqual([...registrations.keys()].sort(), ['search_movies', 'search_series', 'get_series_structure', 'list_genres', 'create_genre', 'stage_poster', 'create_movie', 'create_series', 'create_season', 'create_episode', 'update_movie_metadata', 'update_series_metadata', 'update_episode_metadata'].sort());
-  assert.equal(new Set([...registrations.values()].map(tool => tool.schema.inputSchema)).size, 13);
+  assert.deepEqual([...registrations.keys()].sort(), ['search_movies', 'search_series', 'get_series_structure', 'list_genres', 'create_genre', 'stage_poster', 'create_movie', 'create_series', 'create_season', 'set_season_name', 'create_episode', 'update_movie_metadata', 'update_series_metadata', 'update_episode_metadata'].sort());
+  assert.equal(new Set([...registrations.values()].map(tool => tool.schema.inputSchema)).size, registrations.size);
   for (const [name, { schema }] of registrations) {
     assert.ok(schema.inputSchema); assert.ok(schema.outputSchema);
     assert.equal(schema.annotations.readOnlyHint, /^(search_|get_|list_)/.test(name));
@@ -133,7 +133,7 @@ test('catalog series counts structure and zero candidates suggest explicit creat
 test('series structure returns safe child metadata and next explicit action', async () => {
   const f = clientFixture([series, { ...series, seasons: [] }]); const t = await tools(f.client);
   const out = await t.call('get_series_structure', { series_id: seriesId });
-  assert.deepEqual(out, { series_id: seriesId, version: 3, status: 'draft', seasons: [{ id: seasonId, number: 1, episodes: [{ id: episodeId, number: 1, name: 'Pilot', duration_seconds: 500, status: 'draft', version: 1, has_video: false }] }], next_actions: ['create_episode'] });
+  assert.deepEqual(out, { series_id: seriesId, version: 3, status: 'draft', seasons: [{ id: seasonId, number: 1, name: null, episodes: [{ id: episodeId, number: 1, name: 'Pilot', duration_seconds: 500, status: 'draft', version: 1, has_video: false }] }], next_actions: ['create_episode', 'set_season_name'] });
   assert.deepEqual((await t.call('get_series_structure', { series_id: seriesId })).next_actions, ['create_season']);
   assert.equal(f.calls[0]!.path, `/api/admin/series/${seriesId}`);
 });
@@ -386,7 +386,7 @@ test('movie and series creation use one API and respect each creation contract',
 // 验证创建季从响应中提取唯一子级和父版本，无需再次请求。
 test('series season create extracts its unique child and returns parent version without follow-up HTTP', async () => {
   const f = clientFixture([series,{...series,seasons:[]},{...series,seasons:[...series.seasons,...series.seasons]}]); const t = await tools(f.client);
-  assert.deepEqual(await t.call('create_season',{series_id:seriesId,version:2,number:1,confirmed:true}),{series_id:seriesId,series_version:3,season_id:seasonId,next_actions:['create_episode']});
+  assert.deepEqual(await t.call('create_season',{series_id:seriesId,version:2,number:1,confirmed:true}),{series_id:seriesId,series_version:3,season_id:seasonId,name:null,next_actions:['create_episode']});
   for(let i=0;i<2;i++) await assert.rejects(t.call('create_season',{series_id:seriesId,version:2,number:1,confirmed:true}), /数据格式无效/);
   assert.deepEqual(f.calls[0],{method:'POST',path:`/api/admin/series/${seriesId}/seasons`,body:{version:2,number:1}});
 });
@@ -524,3 +524,22 @@ for (const [tool, createAction, label] of [['search_movies','create_movie','电�
     assert.equal(f.calls.length,1);
   });
 }
+
+// 验证自定义季名在创建、读取和清空时均保留预期的语义。
+test('creates, reads, and clears a custom season name', async () => {
+  const parentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const childId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const namedSeason = { ...series.seasons[0], id: childId, name: '彩蛋' };
+  const named = { ...series, id: parentId, seasons: [namedSeason] };
+  const cleared = { ...named, version: 4, seasons: [{ ...namedSeason, name: null }] };
+  const f = clientFixture([named, named, cleared]);
+  const t = await tools(f.client);
+  const created = await t.call('create_season', { series_id: parentId.toUpperCase(), version: 2, number: 1, name: '\u0085彩蛋 ', confirmed: true });
+  assert.equal(created.name, '彩蛋');
+  assert.equal((await t.call('get_series_structure', { series_id: parentId.toUpperCase() })).seasons[0].name, '彩蛋');
+  const renamed = await t.call('set_season_name', { series_id: parentId.toUpperCase(), season_id: childId.toUpperCase(),
+    version: 3, name: ' \u0085 ', confirmed: true });
+  assert.equal(renamed.name, null);
+  assert.equal(renamed.series_version, 4);
+  assert.deepEqual(f.calls[2], { method: 'PATCH', path: `/api/admin/series/${parentId}/seasons/${childId}/name`, body: { version: 3, name: null } });
+});

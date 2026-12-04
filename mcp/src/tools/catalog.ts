@@ -46,8 +46,8 @@ export async function getSeriesStructure(input: unknown, client: MovieHarborClie
   if (series.id !== series_id) throw new MovieHarborClientError('invalid_response');
   const archived = series.status === 'archived';
   return toolResult(getSeriesStructureOutput, { series_id: series.id, version: series.version, status: series.status,
-    seasons: series.seasons.map(season => ({ id: season.id, number: season.number, episodes: season.episodes.map(({ video, ...episode }) => ({ ...episode, has_video: video !== null })) })),
-    next_actions: archived ? [] : series.seasons.length ? ['create_episode'] : ['create_season'] }, archived
+    seasons: series.seasons.map(season => ({ id: season.id, number: season.number, name: season.name ?? null, episodes: season.episodes.map(({ video, ...episode }) => ({ ...episode, has_video: video !== null })) })),
+    next_actions: archived ? [] : series.seasons.length ? ['create_episode', 'set_season_name'] : ['create_season'] }, archived
     ? `剧集已归档，MCP 已停止创建季或单集；请由管理员处理。`
     : `已读取剧集结构，共 ${series.seasons.length} 季。`);
 }

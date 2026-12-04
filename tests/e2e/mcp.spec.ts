@@ -187,7 +187,8 @@ test("MCP creates, uploads and independently publishes private movie and series"
     staged_poster_token: stagedSeriesPoster.staged_poster_token,
   });
   expect(series).toMatchObject({ status: "draft", next_actions: ["create_season"] });
-  const season = await call("create_season", { series_id: series.id, version: series.version, number: 1, confirmed: true });
+  const season = await call("create_season", { series_id: series.id, version: series.version, number: 1, name: "特别篇", confirmed: true });
+  expect(season.name).toBe("特别篇");
   const episode = await call("create_episode", {
     series_id: series.id, season_id: season.season_id, version: season.series_version,
     number: 1, name: "Pilot", duration_seconds: duration, confirmed: true,
@@ -229,17 +230,26 @@ test("MCP creates, uploads and independently publishes private movie and series"
     const updatedSeries = await admin.get<any>(`/api/admin/series/${series.id}`);
     expect(updatedSeries.seasons[0].episodes[0].duration_seconds).toBe(120);
 
-    const publishedEpisode = await call("transition_content_lifecycle", {
-      content_type: "episode", series_id: series.id, season_id: season.season_id, content_id: episode.id, target_status: "published",
-      version: updatedEpisode.version, confirmed: true,
+    // 先处理单集并推进父版本，哪怕清单中整剧排在单集前面。
+    const batch = await call("batch_publish_content", {
+      confirmed: true,
+      items: [
+        { content_type: "series", content_id: series.id, version: updatedEpisode.series_version },
+        { content_type: "episode", series_id: series.id, season_id: season.season_id, content_id: episode.id, version: updatedEpisode.version, series_version: updatedEpisode.series_version },
+      ],
     });
-    expect(publishedEpisode).toMatchObject({ status: "published", next_actions: ["transition_content_lifecycle"] });
-    const parentStillDraft = await admin.get<any>(`/api/admin/series/${series.id}`);
-    expect(parentStillDraft.status).toBe("draft");
-    const publishedSeries = await call("transition_content_lifecycle", {
-      content_type: "series", content_id: series.id, target_status: "published", version: publishedEpisode.series_version, confirmed: true,
+    expect(batch.items).toMatchObject([
+      { content_id: series.id, outcome: "published", result: { status: "published" } },
+      { content_id: episode.id, outcome: "published", result: { status: "published" } },
+    ]);
+
+    // 单集已经发布，此时通过 MCP 改季名并从公开详情验证。
+    const renamedSeason = await call("set_season_name", {
+      series_id: series.id, season_id: season.season_id, version: batch.items[0].result.version, name: "彩蛋", confirmed: true,
     });
-    expect(publishedSeries).toMatchObject({ status: "published", next_actions: [] });
+    expect(renamedSeason).toMatchObject({ name: "彩蛋" });
+    const structure = await call("get_series_structure", { series_id: series.id });
+    expect(structure.seasons).toMatchObject([{ id: season.season_id, number: 1, name: "彩蛋" }]);
 
     const movieDetail = await admin.get<any>(`/api/admin/movies/${movie.id}`);
     expect(movieDetail).toMatchObject({
@@ -266,12 +276,15 @@ test("MCP creates, uploads and independently publishes private movie and series"
       content_type: "movie", content_id: movie.id, version: publishedMovie.version, visibility: "public", confirmed: true,
     });
     const publicSeries = await call("set_content_visibility", {
-      content_type: "series", content_id: series.id, version: publishedSeries.version, visibility: "public", confirmed: true,
+      content_type: "series", content_id: series.id, version: renamedSeason.series_version, visibility: "public", confirmed: true,
     });
     expect(publicMovie.visibility).toBe("public");
     expect(publicSeries.visibility).toBe("public");
     expect((await request.get(`/api/catalog/movies/${movie.id}`)).status()).toBe(200);
     expect((await request.get(`/api/catalog/series/${series.id}`)).status()).toBe(200);
+
+    const catalogSeries = await (await request.get(`/api/catalog/series/${series.id}`)).json();
+    expect(catalogSeries.seasons).toMatchObject([{ number: 1, name: "彩蛋" }]);
 
     // 给已发布电影换字幕应自动下线，使用转换后的版本保存并保留草稿。
     const draft = await call("upload_movie_subtitle", {

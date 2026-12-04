@@ -134,7 +134,7 @@ export interface PublicEpisode {
   id: string; number: number; name: string; duration_seconds: number | null; video_url: string | null; subtitle_url: string | null;
 }
 // 公开剧集详情中的季序号及其可见单集。
-export interface PublicSeason { id: string; number: number; episodes: PublicEpisode[] }
+export interface PublicSeason { id: string; number: number; name?: string | null; episodes: PublicEpisode[] }
 // 公开剧集详情、访问范围和可见季列表，不包含管理媒体路径。
 export interface SeriesDetail {
   is_private: boolean;
@@ -200,7 +200,7 @@ interface ViewerHistoryEntry {
 
 // 单集保留精确的所属剧集与季集信息，用于构建续播地址。
 export type ViewerHistoryItem = ViewerHistoryEntry & (
-  { kind: "movie" } | { kind: "episode"; series_id: string; series_name: string; season_number: number; episode_number: number }
+  { kind: "movie" } | { kind: "episode"; series_id: string; series_name: string; season_number: number; season_name?: string | null; episode_number: number }
 );
 
 // 服务端已过滤的观看历史分页结果，供页面判断是否可以继续加载。
@@ -271,7 +271,7 @@ export interface EpisodeResponse {
   created_at: string; updated_at: string; video: MediaSummary | null; subtitle: MediaSummary | null;
 }
 // 管理剧集中的季标识、序号及完整单集响应。
-export interface SeasonResponse { id: string; number: number; episodes: EpisodeResponse[] }
+export interface SeasonResponse { id: string; number: number; name?: string | null; episodes: EpisodeResponse[] }
 // 管理剧集详情，含生命周期、版本、海报、题材及季列表。
 export interface SeriesResponse {
   is_private: boolean;
@@ -284,9 +284,9 @@ export interface CreateSeriesRequest { name: string; is_private: boolean }
 // 管理剧集列表按状态和名称筛选的可选条件。
 export interface SeriesListQuery { status?: ContentStatus; name?: string }
 // 管理端新增季时提交所属剧集版本和季序号。
-export interface CreateSeasonRequest { version: number; number: number }
+export interface CreateSeasonRequest { version: number; number: number; name?: string | null }
 // 管理端修改季序号时提交所属剧集版本和新序号。
-export interface UpdateSeasonRequest { version: number; number: number }
+export interface UpdateSeasonRequest { version: number; number: number; name?: string | null }
 // 管理端新增单集时提交剧集版本、集序号和管理员输入的名称。
 export interface CreateEpisodeRequest { version: number; number: number; name: string }
 // 管理端修改草稿剧集时提交版本及可选字段：name、synopsis 的 null 被拒绝，

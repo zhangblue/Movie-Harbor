@@ -133,6 +133,7 @@ pub struct CreateSeasonCommand {
     pub series_id: Uuid,
     pub expected_series_version: i64,
     pub number: i32,
+    pub name: Option<String>,
 }
 
 /// 修改季命令，供服务层接收层级标识、版本及新字段。
@@ -140,7 +141,8 @@ pub struct UpdateSeasonCommand {
     pub series_id: Uuid,
     pub season_id: Uuid,
     pub expected_series_version: i64,
-    pub number: i32,
+    pub number: Option<i32>,
+    pub name: Patch<String>,
 }
 
 /// 删除季命令，供服务层接收层级标识与预期版本。
@@ -339,6 +341,11 @@ pub async fn update(
     Ok(result)
 }
 
+/// 保存季名前移除首尾空白，空名称恢复默认显示。
+fn normalize_season_name(value: String) -> Option<String> {
+    normalize_required(value).ok()
+}
+
 /// 在创建季请求中校验父剧集和版本并建立季。
 pub async fn create_season(
     db: &DatabaseConnection,
@@ -365,6 +372,7 @@ async fn create_season_with_policy(
         series_id,
         expected_series_version: expected_version,
         number,
+        name,
     } = command;
     require_positive_i64(expected_version)?;
     require_positive_i32(number)?;
@@ -379,6 +387,7 @@ async fn create_season_with_policy(
         id: Set(Uuid::new_v4()),
         series_id: Set(series_id),
         number: Set(number),
+        name: Set(name.and_then(normalize_season_name)),
     }
     .insert(&tx)
     .await?;
@@ -398,28 +407,38 @@ pub async fn update_season(
         season_id,
         expected_series_version: expected_version,
         number,
+        name,
     } = command;
     require_positive_i64(expected_version)?;
-    require_positive_i32(number)?;
+    number.map(require_positive_i32).transpose()?;
     let tx = db.begin().await?;
     let model = repository::find_locked(&tx, series_id).await?;
     require_version(model.version, expected_version)?;
     let current = repository::season_locked(&tx, series_id, season_id).await?;
-    if current.number == number {
+    // 只改季名时，在事务内沿用锁定记录的季号，避免并发请求覆盖排序。
+    let number = number.unwrap_or(current.number);
+    let name = match name {
+        Patch::Missing => current.name.clone(),
+        Patch::Null => None,
+        Patch::Value(value) => normalize_season_name(value),
+    };
+    if current.number == number && current.name == name {
         let result = response(&tx, model).await?;
         tx.commit().await?;
         return Ok(result);
     }
     // 季内已有已发布单集时，季号不可改动，防止改变已公开单集的层级位置。
-    if repository::episodes_locked(&tx, season_id)
-        .await?
-        .iter()
-        .any(|episode| episode.status == "published")
+    if current.number != number
+        && repository::episodes_locked(&tx, season_id)
+            .await?
+            .iter()
+            .any(|episode| episode.status == "published")
     {
         return Err(SeriesError::Conflict);
     }
     let mut active: season::ActiveModel = current.into();
     active.number = Set(number);
+    active.name = Set(name);
     active.update(&tx).await?;
     let updated = repository::bump_series(&tx, &model).await?;
     let result = response(&tx, updated).await?;
@@ -865,7 +884,9 @@ pub async fn season_delete_impact(
         .flat_map(episode_asset_ids)
         .collect::<HashSet<_>>();
     let result = ChildDeleteImpactResponse {
-        display_name: format!("第 {} 季", selected.number),
+        display_name: selected
+            .name
+            .unwrap_or_else(|| format!("第 {} 季", selected.number)),
         version: parent.version,
         season_count: 1,
         episode_count: episodes.len() as u64,

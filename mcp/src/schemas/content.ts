@@ -12,8 +12,10 @@ const localPath = z.string().refine(path => isAbsolute(path) && !path.includes('
 export const searchMoviesInput = z.strictObject({ name });
 // 供剧集搜索工具严格接收名称，不接受额外字段。
 export const searchSeriesInput = z.strictObject({ name });
+// 季结构及写入支持合法大写 UUID，发送请求前统一为后端响应使用的小写形式。
+const seasonHierarchyId = id.toLowerCase();
 // 供剧集结构工具严格接收剧集 ID。
-export const getSeriesStructureInput = z.strictObject({ series_id: id });
+export const getSeriesStructureInput = z.strictObject({ series_id: seasonHierarchyId });
 // 供题材列表工具只接受空对象。
 export const listGenresInput = z.strictObject({});
 // 供题材创建工具严格接收名称和入库确认。
@@ -26,8 +28,13 @@ const createFields = { name, year, genre_ids: genreIds, staged_poster_token: tok
 export const createMovieInput = z.strictObject({ ...createFields, synopsis, duration_minutes: durationMinutes, visibility, confirmed });
 // 供剧集创建工具严格接收完整字段、访问范围和确认。
 export const createSeriesInput = z.strictObject({ ...createFields, synopsis, visibility, confirmed });
-// 供创建季工具严格接收剧集 ID、版本、受限正整数季号和确认。
-export const createSeasonInput = z.strictObject({ series_id: id, version, number: positiveInt.max(2_147_483_647), confirmed });
+// 自定义季名可显式清空，空白统一在工具边界归一化。
+const seasonNameInput = z.string().nullable()
+  .transform(value => value?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') ?? null);
+// 创建季时可省略显示名称，保留按季序号显示的默认行为。
+export const createSeasonInput = z.strictObject({ series_id: seasonHierarchyId, version, number: positiveInt.max(2_147_483_647), name: seasonNameInput.optional(), confirmed });
+// 修改季名只接收归属、父版本和名称，不开放修改季序号。
+export const setSeasonNameInput = z.strictObject({ series_id: seasonHierarchyId, season_id: seasonHierarchyId, version, name: seasonNameInput, confirmed });
 // 供创建单集工具严格接收层级 ID、版本、序号、名称、秒数和确认。
 export const createEpisodeInput = z.strictObject({ series_id: id, season_id: id, version, number: positiveInt.max(2_147_483_647), name, duration_seconds: duration, confirmed });
 // 供电影与剧集更新输入复用可选元数据字段。
@@ -61,7 +68,7 @@ export const apiMovieWithSynopsis = apiMovie.extend({ synopsis: z.string() });
 // 供剧集结构及单集工具校验 API 单集字段和可空视频。
 export const apiEpisode = z.object({ id, number: positiveInt, name: z.string(), duration_seconds: duration.nullable(), status, version, video: media });
 // 供剧集 API 响应校验季标识、序号和单集列表。
-export const apiSeason = z.object({ id, number: positiveInt, episodes: z.array(apiEpisode) });
+export const apiSeason = z.object({ id, number: positiveInt, name: z.string().nullable().optional(), episodes: z.array(apiEpisode) });
 // 供剧集工具校验 API 响应中的基本字段和季列表。
 export const apiSeries = z.object({ ...base, seasons: z.array(apiSeason) });
 // 供简介修改工具读回剧集时额外校验简介，支持响应丢失后的精确恢复判断。
@@ -92,12 +99,14 @@ export const stagePosterOutput = z.object({ staged_poster_token: token, format: 
 // 供剧集结构输出隐藏视频对象，仅公开视频是否存在。
 const structureEpisode = apiEpisode.omit({ video: true }).extend({ has_video: z.boolean() });
 // 供剧集结构工具输出剧集版本、状态、季及安全的单集字段。
-export const getSeriesStructureOutput = z.object({ series_id: id, version, status, seasons: z.array(z.object({ id, number: positiveInt, episodes: z.array(structureEpisode) })), next_actions: nextActions });
+export const getSeriesStructureOutput = z.object({ series_id: id, version, status, seasons: z.array(apiSeason.omit({ episodes: true }).extend({ name: z.string().nullable(), episodes: z.array(structureEpisode) })), next_actions: nextActions });
 // 供电影创建工具沿用内容标识、版本、状态及后续操作输出。
 export const createMovieOutput = contentResult;
 // 供剧集创建工具沿用内容标识、版本、状态及后续操作输出。
 export const createSeriesOutput = contentResult;
 // 供创建季工具输出剧集及季标识、父版本和后续操作。
-export const createSeasonOutput = z.object({ series_id: id, series_version: version, season_id: id, next_actions: nextActions });
+export const createSeasonOutput = z.object({ series_id: id, series_version: version, season_id: id, name: z.string().nullable(), next_actions: nextActions });
+// 修改季名返回实际保存的名称和可继续使用的父版本。
+export const setSeasonNameOutput = createSeasonOutput;
 // 供单集创建、更新和发布工具输出内容结果及父剧集版本。
 export const episodeOutput = contentResult.extend({ series_version: version });

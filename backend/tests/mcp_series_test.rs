@@ -46,8 +46,13 @@ async fn setup() -> (support::TestDatabase, Router, std::path::PathBuf) {
 
 /// 在测试中携带 MCP 凭据发送 JSON 创建请求。
 async fn send(app: &Router, path: &str, payload: Value) -> Response {
+    send_with_method(app, "POST", path, payload).await
+}
+
+/// 指定 HTTP 方法，以 MCP 身份调用实际管理路由。
+async fn send_with_method(app: &Router, method: &str, path: &str, payload: Value) -> Response {
     let mut request = Request::builder()
-        .method("POST")
+        .method(method)
         .uri(path)
         .header("host", "harbor.test")
         .header("authorization", format!("Bearer {KEY}"))
@@ -87,6 +92,7 @@ async fn insert_season(db: &support::TestDatabase, series_id: Uuid) -> season::M
         id: Set(Uuid::new_v4()),
         series_id: Set(series_id),
         number: Set(1),
+        name: Set(None),
     }
     .insert(&**db)
     .await
@@ -175,4 +181,47 @@ async fn mcp_keeps_published_series_open_for_new_draft_seasons_and_episodes() {
     assert_eq!(with_episode["seasons"][0]["episodes"][0]["status"], "draft");
     assert_eq!(with_episode["seasons"][0]["episodes"][0]["version"], 1);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// 验证 MCP 在已发布剧集上只能通过窄路由修改季名，并保留季号与并发保护。
+#[tokio::test]
+async fn mcp_updates_season_name_without_changing_number() {
+    let (db, app, root) = setup().await;
+    let parent = insert_series(&db, "published", 7).await;
+    let existing = insert_season(&db, parent.id).await;
+    let base = format!("/api/admin/series/{}/seasons/{}", parent.id, existing.id);
+    let path = format!("{base}/name");
+    let renamed =
+        send_with_method(&app, "PATCH", &path, json!({"version":7,"name":" 彩蛋 "})).await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+    let renamed = body(renamed).await;
+    assert_eq!(renamed["seasons"][0]["name"], "彩蛋");
+    assert_eq!(renamed["seasons"][0]["number"], 1);
+    assert_eq!(renamed["version"], 8);
+
+    let stale = send_with_method(&app, "PATCH", &path, json!({"version":7,"name":null})).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let with_number = send_with_method(
+        &app,
+        "PATCH",
+        &path,
+        json!({"version":8,"name":null,"number":2}),
+    )
+    .await;
+    assert_eq!(with_number.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let missing = send_with_method(&app, "PATCH", &path, json!({"version":8})).await;
+    assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let cleared = send_with_method(&app, "PATCH", &path, json!({"version":8,"name":null})).await;
+    assert_eq!(cleared.status(), StatusCode::OK);
+    assert!(body(cleared).await["seasons"][0]["name"].is_null());
+    assert_eq!(
+        season::Entity::find_by_id(existing.id)
+            .one(&*db)
+            .await
+            .unwrap()
+            .unwrap()
+            .number,
+        1
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }

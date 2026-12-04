@@ -3078,6 +3078,7 @@ async fn replacement_synchronously_removes_old_assets_for_every_attachment_slot(
         id: Set(Uuid::new_v4()),
         series_id: Set(series.id),
         number: Set(1),
+        name: Set(None),
     }
     .insert(&db)
     .await
@@ -3446,6 +3447,7 @@ async fn movie_series_and_episode_routes_share_the_attachment_contract() {
         id: Set(Uuid::new_v4()),
         series_id: Set(series.id),
         number: Set(1),
+        name: Set(None),
     }
     .insert(&db)
     .await
@@ -3619,6 +3621,7 @@ async fn archived_series_poster_stays_read_only_while_draft_episode_video_is_edi
         id: Set(Uuid::new_v4()),
         series_id: Set(series.id),
         number: Set(1),
+        name: Set(None),
     }
     .insert(&db)
     .await

@@ -9,7 +9,7 @@ import { PosterPicker } from "../movies/PosterPicker";
 import { subtitleUploadMessage } from "../movies/SubtitlePicker";
 import { SeasonCard } from "./SeasonCard";
 import { SeriesPublishErrors } from "./SeriesPublishErrors";
-import { canAct, canChangeSeason, knownStatus, permits, statusNames } from "./permissions";
+import { canAct, canChangeSeason, canRenameSeason, knownStatus, permits, statusNames } from "./permissions";
 import type { EpisodeFields, EpisodeMedia } from "./EpisodeRow";
 
 // 保存编辑表单字段，在详情与表单之间转换时使用。
@@ -315,7 +315,7 @@ export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}
             </form>
           </div>
         </section>
-        <section className="series-section" aria-labelledby="series-structure-title"><h2 id="series-structure-title">季与单集</h2><p>季只填写序号；每一集必须输入名称，独立保存草稿和上传视频。</p>
+        <section className="series-section" aria-labelledby="series-structure-title"><h2 id="series-structure-title">季与单集</h2><p>季名称可选，留空时按序号显示。每一集独立保存草稿和上传视频。</p>
           {series.seasons.map((season) => <SeasonCard key={`${revision}:${season.id}`} series={series} season={season} disabled={locked} initialEpisode={newSeasons.includes(season.id)} expanded={expandedSeasons.has(season.id)} onToggle={() => setExpandedSeasons((ids) => {
             // 只切换当前季的展开状态，复制集合以触发渲染并保留其他季选择。
             const next = new Set(ids);
@@ -324,7 +324,14 @@ export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}
           })}
             actions={{ save: saveEpisode, /* 单集状态按钮触发时先检查权限，再按单集版本转换并刷新整剧层级。 */ transition: (episode, action) => { if (canAct(episode, action)) void run(async () => { await transitionEpisode(series.id, season.id, episode.id, action, episode.version); await refresh(); }); }, /* 单集删除入口先读取最新影响，确认后才允许实际删除。 */ remove: (episode) => { void prepareDelete(season.id, episode.id); }, removeSubtitle: (episode) => { void removeEpisodeSubtitle(episode); } }}
             create={(number, name) => run(async () => { /* 提交新单集时重新检查父级与季权限，按父版本创建并接收最新层级。 */ if (!knownStatus(series.status) || !permits(series, "add_episode") || !permits(season, "add_episode")) return; const saved = await createEpisode(series.id, season.id, { version: series.version, number, name }); if (mounted.current) { accept(saved); setNotice("单集草稿已保存。"); } })}
-            update={(number) => { /* 保存季号前检查是否可编辑，写入成功后采用返回的整剧版本。 */ if (canChangeSeason(series, season, "edit")) void run(async () => { const saved = await updateSeason(series.id, season.id, number, series.version); if (mounted.current) accept(saved); }); }}
+            update={(number, name) => {
+              // 保存季号和名称前分别核对权限，并使用响应中的整剧版本继续编辑。
+              const allowed = name === undefined ? canChangeSeason(series, season, "edit") : canRenameSeason(series, season);
+              if (allowed) void run(async () => {
+                const saved = await updateSeason(series.id, season.id, number, series.version, name);
+                if (mounted.current) accept(saved);
+              });
+            }}
             remove={() => { void prepareDelete(season.id); }} />)}
           <Button disabled={locked || !knownStatus(series.status) || !permits(series, "add_season")} onClick={() => { void run(async () => {
             // 用当前父级版本创建下一季；返回后仅展开新增季，保留其他季已有的展开状态。

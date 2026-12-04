@@ -35,9 +35,9 @@ test('server registers the complete atomic tool schemas and exposes its workflow
     assert.deepEqual(names,[
       'inspect_video','validate_poster','convert_video','delete_generated_video',
       'search_movies','search_series','get_series_structure','list_genres','create_genre','stage_poster',
-      'create_movie','create_series','create_season','create_episode','update_movie_metadata','update_series_metadata','update_episode_metadata',
+      'create_movie','create_series','create_season','set_season_name','create_episode','update_movie_metadata','update_series_metadata','update_episode_metadata',
       'update_content_synopsis',
-      'upload_movie_video','replace_movie_video','upload_episode_video','replace_episode_video','set_content_visibility','transition_content_lifecycle','set_content_poster','list_missing_videos',
+      'upload_movie_video','replace_movie_video','upload_episode_video','replace_episode_video','set_content_visibility','transition_content_lifecycle','batch_publish_content','set_content_poster','list_missing_videos',
       'upload_movie_subtitle','upload_episode_subtitle',
       'get_system_overview',
     ].sort());
@@ -374,4 +374,126 @@ test('stdio entry emits only protocol JSON on stdout and keeps startup diagnosti
   const failedExit=await new Promise<number|null>((resolve,reject)=>{failed.once('exit',resolve);failed.once('error',reject);});
   assert.notEqual(failedExit,0); assert.equal(failedOut,''); assert.match(failedErr,/Movie Harbor MCP 启动失败/);
   assert.doesNotMatch(failedErr,/mhmcp_|Authorization|\/Users\//);
+});
+
+// 验证同批只发布显式目标，并用单集成功后的父版本发布整剧。
+test('batch publishes selected episodes before their series and reports independent failures', async () => {
+  const seriesId = '22222222-2222-4222-8222-222222222222';
+  const seasonId = '33333333-3333-4333-8333-333333333333';
+  const episodeId = '44444444-4444-4444-8444-444444444444';
+  const parentPath = '/api/admin/series/' + seriesId;
+  const episodePath = parentPath + '/seasons/' + seasonId + '/episodes/' + episodeId;
+  const moviePath = '/api/admin/movies/' + maintenanceId;
+  const episode = { id: episodeId, season_id: seasonId, name: '单集', number: 1, status: 'draft', version: 1, video: null, duration_seconds: null };
+  const parent = { id: seriesId, version: 6, status: 'draft', seasons: [{ id: seasonId, number: 1, episodes: [episode] }] };
+  const items = [
+    { content_type: 'series', content_id: seriesId, version: 6 },
+    { content_type: 'movie', content_id: maintenanceId, version: 2 },
+    { content_type: 'episode', content_id: episodeId, series_id: seriesId, season_id: seasonId, version: 1, series_version: 6 },
+  ];
+  const { result, calls } = await callMaintenanceTool('batch_publish_content', { items, confirmed: true }, [
+    { id: maintenanceId, version: 3, status: 'draft' },
+    parent, { episode, series_version: 6 },
+    { episode: { ...episode, version: 2, status: 'published' }, series_version: 7 },
+    { ...parent, version: 7 },
+    { ...parent, version: 8, status: 'published' },
+  ]);
+  assert.equal(result.isError, undefined);
+  const results = result.structuredContent?.items as Array<{ content_id: string; outcome: string; code?: string }>;
+  assert.deepEqual(results.map(item => [item.content_id, item.outcome, item.code]), [
+    [seriesId, 'published', undefined], [maintenanceId, 'failed', 'version_conflict'], [episodeId, 'published', undefined],
+  ]);
+  assert.deepEqual(calls.filter(([method]) => method === 'POST'), [
+    ['POST', episodePath + '/publish', { version: 1, series_version: 6 }],
+    ['POST', parentPath + '/publish', { version: 7 }],
+  ]);
+  assert.deepEqual(calls[0], ['GET', moviePath, undefined]);
+});
+
+// 验证批次确认、目标去重和数量限制在任何请求前生效。
+test('batch rejects ambiguous or unconfirmed targets without server requests', async () => {
+  const item = { content_type: 'movie', content_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', version: 1 };
+  for (const args of [
+    { items: [item], confirmed: false }, { items: [], confirmed: true },
+    { items: [item, { ...item, content_id: item.content_id.toUpperCase(), version: 2 }], confirmed: true },
+    { items: [item, { ...item, target_status: 'archived' }], confirmed: true },
+    { items: [
+      { content_type: 'series', content_id: maintenanceId, version: 3 },
+      { content_type: 'episode', content_id: item.content_id, version: 1, series_id: maintenanceId,
+        season_id: maintenanceId, series_version: 4 },
+    ], confirmed: true },
+    { items: Array.from({ length: 21 }, (_, index) => ({ ...item, content_id: '11111111-1111-4111-8111-' + String(index).padStart(12, '0') })), confirmed: true },
+  ]) {
+    const { result, calls } = await callMaintenanceTool('batch_publish_content', args, []);
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /not found/i);
+    assert.equal(calls.length, 0);
+  }
+});
+
+// 验证批量发布能区分网络回执不明与已经发布，且不会自动重发请求。
+test('batch preserves unclear write evidence and continues to an already published target', async () => {
+  const secondId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const items = [
+    { content_type: 'movie', content_id: maintenanceId, version: 3 },
+    { content_type: 'movie', content_id: secondId, version: 8 },
+  ];
+  const { result, calls } = await callMaintenanceTool('batch_publish_content', { items, confirmed: true }, [
+    { id: maintenanceId, version: 3, status: 'draft' },
+    new MovieHarborClientError('server_error', 503),
+    { id: maintenanceId, version: 4, status: 'published' },
+    { id: secondId, version: 8, status: 'published' },
+  ]);
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.structuredContent?.items, [
+    {
+      content_type: 'movie', content_id: maintenanceId, outcome: 'failed', code: 'write_result_unknown',
+      message: '已按 UUID 回查当前内容，仍无法确认本次写入是否提交。',
+      commit_status: 'unknown', current_status: 'published', current_version: 4,
+    },
+    {
+      content_type: 'movie', content_id: secondId, outcome: 'already_published',
+      result: { content_type: 'movie', content_id: secondId, previous_status: 'published', status: 'published',
+        version: 8, transitioned_through: [], next_actions: [] },
+    },
+  ]);
+  assert.equal(calls.filter(([method]) => method === 'POST').length, 1);
+});
+
+// 父剧访问范围等属性可能并发变化，即使单集版本未变也不能按新父版本发布。
+test('batch rejects an episode when its confirmed parent version is stale', async () => {
+  const seriesId = '22222222-2222-4222-8222-222222222222';
+  const seasonId = '33333333-3333-4333-8333-333333333333';
+  const { result, calls } = await callMaintenanceTool('batch_publish_content', {
+    confirmed: true,
+    items: [{ content_type: 'episode', content_id: maintenanceId, version: 1,
+      series_id: seriesId, season_id: seasonId, series_version: 6 }],
+  }, [{ id: seriesId, version: 7, status: 'published', seasons: [] }]);
+  assert.deepEqual(calls, [['GET', '/api/admin/series/' + seriesId, undefined]]);
+  assert.deepEqual(result.structuredContent?.items, [{
+    content_type: 'episode', content_id: maintenanceId, series_id: seriesId, season_id: seasonId,
+    outcome: 'failed', code: 'version_conflict', message: new MovieHarborClientError('version_conflict').message,
+  }]);
+});
+
+// 请求在读取目标期间取消时，发布批次应停止，连当前项也不能发出新的写请求。
+test('batch cancellation stops writes after an in-progress read', async () => {
+  const { batchPublishContent } = await import('../src/tools/content-maintenance.js');
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const client: MovieHarborClient = {
+    // 模拟取消通知到达时，已经开始的读请求随后返回有效快照。
+    async json<T>(method: HttpMethod): Promise<T> {
+      calls.push(method);
+      controller.abort();
+      return { id: maintenanceId, version: 1, status: 'draft' } as T;
+    },
+    // 发布工具无需上传文件。
+    async upload(): Promise<never> { throw new Error('发生了非预期上传'); },
+  };
+  await assert.rejects(batchPublishContent({ confirmed: true, items: [
+    { content_type: 'movie', content_id: maintenanceId, version: 1 },
+    { content_type: 'movie', content_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', version: 1 },
+  ] }, client, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(calls, ['GET']);
 });

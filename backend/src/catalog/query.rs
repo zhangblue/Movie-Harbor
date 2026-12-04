@@ -331,6 +331,10 @@ fn episode_query(id: Uuid) -> SelectStatement {
             Expr::col((season::Entity, season::Column::Number)),
             Alias::new("season_number"),
         )
+        .expr_as(
+            Expr::col((season::Entity, season::Column::Name)),
+            Alias::new("season_name"),
+        )
         .columns(
             [
                 episode::Column::Id,
@@ -435,6 +439,7 @@ struct SeriesRow {
 struct EpisodeRow {
     season_id: Uuid,
     season_number: i32,
+    season_name: Option<String>,
     id: Uuid,
     number: i32,
     name: String,
@@ -777,6 +782,7 @@ async fn series_detail_on<C: ConnectionTrait>(
             seasons.push(PublicSeason {
                 id: episode.season_id.to_string(),
                 number: episode.season_number,
+                name: episode.season_name,
                 episodes: Vec::new(),
             });
         }
