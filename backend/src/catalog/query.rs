@@ -276,7 +276,11 @@ fn detail_query(kind: CatalogKind, id: Uuid, include_private: bool) -> SelectSta
         .column(Alias::new("synopsis"))
         .and_where(Expr::col(Alias::new("id")).eq(id));
     if kind == CatalogKind::Movie {
-        content.columns([movie::Column::DurationSeconds, movie::Column::VideoAssetId]);
+        content.columns([
+            movie::Column::DurationSeconds,
+            movie::Column::VideoAssetId,
+            movie::Column::SubtitleAssetId,
+        ]);
     }
     let item = Alias::new("item");
     let poster = Alias::new("poster");
@@ -307,15 +311,18 @@ fn detail_query(kind: CatalogKind, id: Uuid, include_private: bool) -> SelectSta
                 media_asset::Entity,
                 video.clone(),
                 Expr::col((video, media_asset::Column::Id))
-                    .equals((item, movie::Column::VideoAssetId)),
+                    .equals((item.clone(), movie::Column::VideoAssetId)),
             );
+        // 字幕可选，左连接保持无字幕电影的详情可见。
+        join_subtitle(&mut query, (item, movie::Column::SubtitleAssetId));
     }
     query
 }
 
 // 已确认可见的父剧集仍在当前事务快照内，按季、集顺序读取有效发布单集。
 fn episode_query(id: Uuid) -> SelectStatement {
-    Query::select()
+    let mut query = Query::select();
+    query
         .expr_as(
             Expr::col((season::Entity, season::Column::Id)),
             Alias::new("season_id"),
@@ -359,8 +366,31 @@ fn episode_query(id: Uuid) -> SelectStatement {
         .order_by((season::Entity, season::Column::Number), Order::Asc)
         .order_by((season::Entity, season::Column::Id), Order::Asc)
         .order_by((episode::Entity, episode::Column::Number), Order::Asc)
-        .order_by((episode::Entity, episode::Column::Id), Order::Asc)
-        .to_owned()
+        .order_by((episode::Entity, episode::Column::Id), Order::Asc);
+    // 单集字幕和视频一起读取，始终来自同一个可见性快照。
+    join_subtitle(
+        &mut query,
+        (episode::Entity, episode::Column::SubtitleAssetId),
+    );
+    query
+}
+
+// 在详情查询中添加可选的字幕存储键，过滤用途不符的资产。
+fn join_subtitle(query: &mut SelectStatement, asset_id: impl sea_orm::sea_query::IntoColumnRef) {
+    let subtitle = Alias::new("subtitle");
+    query
+        .expr_as(
+            Expr::col((subtitle.clone(), media_asset::Column::StorageKey)),
+            Alias::new("subtitle_storage_key"),
+        )
+        .join_as(
+            JoinType::LeftJoin,
+            media_asset::Entity,
+            subtitle.clone(),
+            Expr::col((subtitle.clone(), media_asset::Column::Id))
+                .equals(asset_id)
+                .and(Expr::col((subtitle, media_asset::Column::Purpose)).eq("subtitle")),
+        );
 }
 
 #[derive(Debug, FromQueryResult)]
@@ -386,6 +416,7 @@ struct MovieRow {
     duration_seconds: Option<i32>,
     poster_storage_key: Option<String>,
     video_storage_key: Option<String>,
+    subtitle_storage_key: Option<String>,
 }
 
 #[derive(Debug, FromQueryResult)]
@@ -409,6 +440,7 @@ struct EpisodeRow {
     name: String,
     duration_seconds: Option<i32>,
     video_storage_key: Option<String>,
+    subtitle_storage_key: Option<String>,
 }
 
 // 承载题材查询行，供公开内容题材分组使用。
@@ -698,6 +730,7 @@ async fn movie_detail_on<C: ConnectionTrait>(
         duration_seconds: row.duration_seconds,
         poster_url: media_url(row.poster_storage_key, "poster"),
         video_url: media_url(row.video_storage_key, "video"),
+        subtitle_url: media_url(row.subtitle_storage_key, "subtitle"),
         genres: genres.remove(&("movie".into(), id)).unwrap_or_default(),
     }))
 }
@@ -753,6 +786,7 @@ async fn series_detail_on<C: ConnectionTrait>(
             name: episode.name,
             duration_seconds: episode.duration_seconds,
             video_url: media_url(episode.video_storage_key, "video"),
+            subtitle_url: media_url(episode.subtitle_storage_key, "subtitle"),
         });
     }
     Ok(Some(SeriesDetail {

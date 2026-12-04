@@ -12,7 +12,7 @@ import { VideoPlayer } from "./VideoPlayer";
 // 公开站路由导航回调，支持替换当前浏览器历史记录。
 type Navigate = (href: string, replace?: boolean) => void;
 
-// 由电影播放路由渲染，加载详情并在存在视频时启动播放器。
+// 由电影播放路由渲染，加载详情并在存在视频时提供播放器及可选字幕。
 export function MoviePlayerPage({ id, resume }: { id: string; resume?: boolean }) {
   const { viewerId, progressReady } = useViewer();
   // 播放路由变化时读取电影视频地址，失败时交给请求状态界面处理。
@@ -26,7 +26,7 @@ export function MoviePlayerPage({ id, resume }: { id: string; resume?: boolean }
     <PageHeading title={state.data.name} backHref={`/movies/${encodeURIComponent(id)}`} backLabel="返回电影详情" />
     <div className="player-layout">
       <div>
-        <VideoPlayer key={viewerId ?? "anonymous"} viewerId={viewerId} resume={resume} contentKey={`movie:${id}`} src={state.data.video_url} title={`播放 ${state.data.name}`} />
+        <VideoPlayer key={viewerId ?? "anonymous"} viewerId={viewerId} resume={resume} contentKey={`movie:${id}`} src={state.data.video_url} subtitleUrl={state.data.subtitle_url} title={`播放 ${state.data.name}`} />
       </div>
     </div>
   </section>;
@@ -93,7 +93,8 @@ function LoadedSeriesPlayer({ detail, episodeId, navigate, resume }: {
       backHref={`/series/${encodeURIComponent(detail.id)}`} backLabel="返回剧集详情" />
     <div className="player-layout">
       <div>
-        <VideoPlayer key={`${viewerId ?? "anonymous"}:${selected.id}`} viewerId={viewerId} seriesId={detail.id} resume={resume} contentKey={`episode:${selected.id}`} src={selected.video_url}
+        {/* 以单集身份重建播放器，浏览器随视频一起释放上一集的字幕轨。 */}
+        <VideoPlayer key={`${viewerId ?? "anonymous"}:${selected.id}`} viewerId={viewerId} seriesId={detail.id} resume={resume} contentKey={`episode:${selected.id}`} src={selected.video_url} subtitleUrl={selected.subtitle_url}
           onComplete={() => {
             // 完成当前集后只推进下次进入时的游标，不主动播放或改变当前路由。
             if (next) {

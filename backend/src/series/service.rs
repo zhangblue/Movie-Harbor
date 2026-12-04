@@ -453,8 +453,8 @@ pub async fn delete_season(
         return Err(SeriesError::Conflict);
     }
     let assets = episodes
-        .into_iter()
-        .filter_map(|episode| episode.video_asset_id)
+        .iter()
+        .flat_map(episode_asset_ids)
         .collect::<HashSet<_>>();
     let asset_ids = assets.into_iter().collect::<Vec<_>>();
     let owned = removal::load_owned_media(&tx, &asset_ids).await?;
@@ -726,7 +726,7 @@ pub async fn delete_episode(
     if episode.status == "published" {
         return Err(SeriesError::Conflict);
     }
-    let asset_ids = episode.video_asset_id.into_iter().collect::<Vec<_>>();
+    let asset_ids = episode_asset_ids(&episode).collect::<Vec<_>>();
     let owned = removal::load_owned_media(&tx, &asset_ids).await?;
     let staged = removal
         .stage("delete-episode", &owned)
@@ -750,7 +750,7 @@ pub async fn delete_series(
     expected_version: i64,
 ) -> Result<DeleteResultResponse, SeriesError> {
     require_positive_i64(expected_version)?;
-    // 整剧删除先锁定剧集及全部下级，再暂存海报和视频；提交前操作失败时恢复文件。
+    // 整剧删除先锁定剧集及全部下级，再暂存海报、视频和字幕；提交前操作失败时恢复文件。
     // 提交结果未知时保留隔离副本和清单，由启动恢复根据数据库引用判断。
     let removal = removal::acquire(storage)
         .await
@@ -773,11 +773,7 @@ pub async fn delete_series(
     let mut assets = model.poster_asset_id.into_iter().collect::<HashSet<_>>();
     for season in seasons {
         let episodes = repository::episodes_locked(&tx, season.id).await?;
-        assets.extend(
-            episodes
-                .into_iter()
-                .filter_map(|episode| episode.video_asset_id),
-        );
+        assets.extend(episodes.iter().flat_map(episode_asset_ids));
     }
     let asset_ids = assets.into_iter().collect::<Vec<_>>();
     let owned = removal::load_owned_media(&tx, &asset_ids).await?;
@@ -833,9 +829,7 @@ pub async fn delete_impact(
     for season in &seasons {
         for episode in repository::episodes(db, season.id).await? {
             episode_count += 1;
-            if let Some(asset_id) = episode.video_asset_id {
-                assets.insert(asset_id);
-            }
+            assets.extend(episode_asset_ids(&episode));
         }
     }
     Ok(DeleteImpactResponse {
@@ -866,10 +860,10 @@ pub async fn season_delete_impact(
         .await?
         .ok_or(SeriesError::NotFound)?;
     let episodes = repository::episodes(&tx, season_id).await?;
-    let mut assets = HashSet::new();
-    for asset_id in episodes.iter().filter_map(|episode| episode.video_asset_id) {
-        assets.insert(asset_id);
-    }
+    let assets = episodes
+        .iter()
+        .flat_map(episode_asset_ids)
+        .collect::<HashSet<_>>();
     let result = ChildDeleteImpactResponse {
         display_name: format!("第 {} 季", selected.number),
         version: parent.version,
@@ -905,15 +899,23 @@ pub async fn episode_delete_impact(
         .one(&tx)
         .await?
         .ok_or(SeriesError::NotFound)?;
+    let media_count = episode_asset_ids(&selected).count() as u64;
     let result = ChildDeleteImpactResponse {
         display_name: selected.name,
         version: selected.version,
         season_count: 0,
         episode_count: 1,
-        media_count: u64::from(selected.video_asset_id.is_some()),
+        media_count,
     };
     tx.commit().await?;
     Ok(result)
+}
+
+/// 在永久删除及其预览中枚举单集的独占媒体，确保统计与回收使用同一组槽位。
+fn episode_asset_ids(episode: &episode::Model) -> impl Iterator<Item = Uuid> {
+    [episode.video_asset_id, episode.subtitle_asset_id]
+        .into_iter()
+        .flatten()
 }
 
 /// 在读取或写入内容后汇总关联题材和媒体，构造完整响应。
@@ -927,8 +929,7 @@ async fn response<C: ConnectionTrait>(
     for season in repository::seasons(db, model.id).await? {
         let mut episode_responses = Vec::new();
         for episode in repository::episodes(db, season.id).await? {
-            let video = repository::asset(db, episode.video_asset_id).await?;
-            episode_responses.push(EpisodeResponse::new(episode, video)?);
+            episode_responses.push(episode_response(db, episode).await?);
         }
         season_responses.push(SeasonResponse::new(season, episode_responses));
     }
@@ -946,11 +947,20 @@ async fn episode_envelope<C: ConnectionTrait>(
     series_version: i64,
     episode: episode::Model,
 ) -> Result<EpisodeEnvelope, SeriesError> {
-    let video = repository::asset(db, episode.video_asset_id).await?;
     Ok(EpisodeEnvelope {
         series_version,
-        episode: EpisodeResponse::new(episode, video)?,
+        episode: episode_response(db, episode).await?,
     })
+}
+
+/// 在后台响应中加载单集各媒体槽位，使整剧详情与单集写入返回一致的绑定。
+async fn episode_response<C: ConnectionTrait>(
+    db: &C,
+    episode: episode::Model,
+) -> Result<EpisodeResponse, SeriesError> {
+    let video = repository::asset(db, episode.video_asset_id).await?;
+    let subtitle = repository::asset(db, episode.subtitle_asset_id).await?;
+    Ok(EpisodeResponse::new(episode, video, subtitle)?)
 }
 
 /// 在发布剧集前检查名称，以及至少一集已发布且拥有受支持、可访问的视频；海报可为空。

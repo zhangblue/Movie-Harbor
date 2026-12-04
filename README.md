@@ -25,7 +25,9 @@ Movie Harbor 是一个面向个人或小型团队、可自行部署的电影与�
 - 访客可匿名观看公开影片。普通账号的观看进度跨设备同步，登录后可从账号区打开「观看历史」，按最近观看顺序查看未播完的电影和单集，并从已保存的位置续播。
 - 管理后台采用单一管理员账号。
 - 网站服务端的视频不自动转码，管理员上传浏览器可直接播放的文件。
-- 海报和视频保存在本地持久化媒体目录。
+- 电影和单集可在草稿的「视频文件」下方上传一个可选字幕。支持 UTF-8 WebVTT（`.vtt`）、SSA（`.ssa`）或 ASS（`.ass`），最大 5 MiB。可随视频一同保存，也可对已有视频单独补传。播放时默认显示字幕，观众可在播放器内关闭。
+- 管理员可从电影或具体单集的媒体区下载原视频及现有字幕。
+- 海报、视频和字幕保存在本地持久化媒体目录。
 - 首版使用 Docker Compose 面向 NAS、个人服务器或小型 VPS 部署。
 
 ## 技术栈
@@ -69,13 +71,16 @@ Movie Harbor 是一个面向个人或小型团队、可自行部署的电影与�
 - [管理与公开内容列表分页](docs/superpowers/specs/2026-09-15-admin-and-public-content-pagination-design.md)
 - [前后端公共函数提取](docs/superpowers/specs/2026-09-15-common-function-extraction-design.md)
 - [管理媒体路径显示与内容 JSON 导出](docs/superpowers/specs/2026-09-16-admin-media-path-and-json-export-design.md)
+- [WebVTT 字幕与管理员下载](docs/superpowers/specs/2026-12-04-webvtt-subtitles-and-admin-download-design.md)
+- [SSA 字幕](docs/superpowers/specs/2026-12-04-ssa-subtitles-design.md)
+- [ASS 字幕](docs/superpowers/specs/2026-12-04-ass-subtitles-design.md)
 
 完整设计和实施记录位于 `docs/superpowers/specs/` 与 `docs/superpowers/plans/`。
 
 ## 首版不包含
 
 - 服务端自动转码和码率自适应。
-- 外挂字幕管理。
+- SRT、ASS 字幕上传和服务端字幕转换。
 - 多管理员或角色权限。
 - 收藏、评分和评论。
 - 第三方元数据导入。

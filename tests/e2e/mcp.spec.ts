@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { AdminApi, ViewerApi, baseURL, type Movie } from "./helpers";
 
@@ -131,6 +131,12 @@ test("MCP exposes the system overview and retires the old publishing tools", asy
 // 验证 MCP 创建、上传并分别发布私密电影和剧集。
 test("MCP creates, uploads and independently publishes private movie and series", async ({ request, playwright }) => {
   const prefix = `MCP E2E ${Date.now()}`;
+  // 用户提供的字幕夹具位于此次 MCP 的允许目录，上传完成后应仍保留原文件。
+  const subtitlePath = resolve(canonicalRunDir, "mcp-subtitle.vtt");
+  writeFileSync(subtitlePath, "WEBVTT\n\n00:00:00.000 --> 00:00:00.300\nMCP subtitle\n", { mode: 0o600 });
+  // 电影保留 WebVTT 验收，单集用 ASS 验证 MCP 发送内容和返回媒体类型。
+  const assPath = resolve(canonicalRunDir, "mcp-episode.ass");
+  writeFileSync(assPath, "[Script Info]\nScriptType: v4.00+\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:00.30,Default,,0,0,0,,单集字幕\n", { mode: 0o600 });
   const poster = await call("validate_poster", { path: posterPath });
   expect(poster).toMatchObject({ path: posterPath, format: "png", mime_type: "image/png" });
   const inspected = await call("inspect_video", { path: compatibleVideoPath });
@@ -159,10 +165,14 @@ test("MCP creates, uploads and independently publishes private movie and series"
     movie_id: movie.id, version: movie.version, path: compatibleVideoPath, confirmed: true,
   });
   expect(movieUpload).toMatchObject({ generated_file_deleted: false, next_actions: ["transition_content_lifecycle"] });
+  const movieSubtitle = await call("upload_movie_subtitle", {
+    movie_id: movie.id, version: movieUpload.version, path: subtitlePath, confirmed: true,
+  });
+  expect(movieSubtitle).toMatchObject({ version: Number(movieUpload.version) + 1, mime_type: "text/vtt" });
   const movieBeforePublish = await (await request.get(`/api/catalog/movies/${movie.id}`)).status();
   expect(movieBeforePublish).toBe(404);
   const publishedMovie = await call("transition_content_lifecycle", {
-    content_type: "movie", content_id: movie.id, target_status: "published", version: movieUpload.version, confirmed: true,
+    content_type: "movie", content_id: movie.id, target_status: "published", version: movieSubtitle.version, confirmed: true,
   });
   expect(publishedMovie).toMatchObject({ content_id: movie.id, status: "published", next_actions: [] });
 
@@ -192,6 +202,17 @@ test("MCP creates, uploads and independently publishes private movie and series"
     series_id: series.id, season_id: season.season_id, episode_id: episode.id,
     version: episode.version, path: compatibleVideoPath, confirmed: true,
   });
+  const episodeSubtitle = await call("upload_episode_subtitle", {
+    series_id: series.id, season_id: season.season_id, episode_id: episode.id,
+    version: episodeUpload.version, series_version: episodeUpload.series_version, path: assPath, confirmed: true,
+  });
+  expect(episodeSubtitle).toMatchObject({
+    version: Number(episodeUpload.version) + 1,
+    series_version: Number(episodeUpload.series_version) + 1,
+    mime_type: "text/x-ass",
+  });
+  expect(existsSync(subtitlePath)).toBe(true);
+  expect(existsSync(assPath)).toBe(true);
   const admin = await AdminApi.login(playwright);
   try {
     const draftSeries = await admin.get<any>(`/api/admin/series/${series.id}`);
@@ -203,7 +224,7 @@ test("MCP creates, uploads and independently publishes private movie and series"
 
     const updatedEpisode = await call("update_episode_metadata", {
       series_id: series.id, season_id: season.season_id, episode_id: episode.id,
-      version: episodeUpload.version, duration_seconds: 90,
+      version: episodeSubtitle.version, duration_seconds: 90,
     });
     const updatedSeries = await admin.get<any>(`/api/admin/series/${series.id}`);
     expect(updatedSeries.seasons[0].episodes[0].duration_seconds).toBe(120);
@@ -227,6 +248,8 @@ test("MCP creates, uploads and independently publishes private movie and series"
     });
     expect(movieDetail.poster).not.toBeNull();
     expect(movieDetail.video).not.toBeNull();
+    expect(movieDetail.subtitle).toMatchObject({ id: movieSubtitle.media_id, mime_type: "text/vtt" });
+    expect(draftEpisode.subtitle).toMatchObject({ id: episodeSubtitle.media_id, mime_type: "text/x-ass" });
     expect(movieDetail.genres).toEqual(expect.arrayContaining([expect.objectContaining({ id: genreId })]));
 
     const user = await admin.createUser(`mcp-viewer-${Date.now()}`);
@@ -250,12 +273,15 @@ test("MCP creates, uploads and independently publishes private movie and series"
     expect((await request.get(`/api/catalog/movies/${movie.id}`)).status()).toBe(200);
     expect((await request.get(`/api/catalog/series/${series.id}`)).status()).toBe(200);
 
-    // 下线和换海报分别执行，确认每个阶段的状态、版本和媒体槽位。
-    const draft = await call("transition_content_lifecycle", {
-      content_type: "movie", content_id: movie.id, version: publicMovie.version, target_status: "draft", confirmed: true,
+    // 给已发布电影换字幕应自动下线，使用转换后的版本保存并保留草稿。
+    const draft = await call("upload_movie_subtitle", {
+      movie_id: movie.id, version: publicMovie.version, path: assPath, replace: true, confirmed: true,
     });
-    expect(draft).toMatchObject({ status: "draft", transitioned_through: ["archived", "draft"] });
+    expect(draft).toMatchObject({ version: Number(publicMovie.version) + 3, mime_type: "text/x-ass" });
     const draftDetail = await admin.get<Movie>(`/api/admin/movies/${movie.id}`);
+    expect(draftDetail).toMatchObject({
+      status: "draft", version: draft.version, subtitle: { id: draft.media_id, mime_type: "text/x-ass" },
+    });
     expect(draftDetail.poster).toEqual(movieDetail.poster);
     expect((await request.get(`/api/catalog/movies/${movie.id}`)).status()).toBe(404);
     const replacement = await call("set_content_poster", {

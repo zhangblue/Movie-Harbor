@@ -6313,3 +6313,820 @@ async fn startup_releases_rollback_space_before_allocating_hard_link_probe() {
     assert!(hooks.probed.load(Ordering::SeqCst));
     assert_eq!(count_files(root.as_ref()), 0);
 }
+
+/// 用带 BOM、混合换行和非提示块的字幕样本验证原始文件完整保存。
+const VTT: &[u8] = "\u{feff}WEBVTT 标题\r\n\r\nNOTE a comment\r\nnotes\r\n\r\nSTYLE\r\n::cue { color: lime; }\r\n\r\nREGION\r\nid:demo\r\n\r\ncue-1\r\n00:00.000 --> 00:03.000 region:demo\r\n你好\r\n".as_bytes();
+
+/// 带 BOM、CRLF 和正文逗号的 SSA 样本，用于检验字节保持及时间字段解析。
+const SSA: &str = "\u{feff}[Script Info]\r\nScriptType: v4.00\r\n\r\n[V4 Styles]\r\n\r\n[Events]\r\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: Marked=0,0:00:00.00,0:00:03.00,Default,,0,0,0,,你好，SSA, world\r\n";
+
+/// 在字幕测试中读取 JSON 并确认路由状态，保留响应正文供排查错误。
+async fn subtitle_response(response: Response, expected: StatusCode) -> Value {
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// 在字幕及内容删除测试中用后台会话执行真实读写请求。
+async fn subtitle_admin_request(
+    app: &Router,
+    auth: &(String, String),
+    method: &str,
+    path: &str,
+    body: Value,
+) -> Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "harbor.test")
+                .header("origin", "https://harbor.test")
+                .header("cookie", &auth.0)
+                .header("x-csrf-token", &auth.1)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+/// 在上传测试中按文件名和声明 MIME 提交字幕表单。
+async fn upload_test_subtitle(
+    app: &Router,
+    auth: &(String, String),
+    path: &str,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> Response {
+    app.clone()
+        .oneshot(multipart_file_request(
+            path.into(),
+            Some(&auth.0),
+            Some(&auth.1),
+            "https://harbor.test",
+            name,
+            mime,
+            bytes.to_vec(),
+        ))
+        .await
+        .unwrap()
+}
+
+/// 验证 SSA 复用电影字幕槽，拒绝伪造内容并保存规范 MIME、原名和原始字节。
+#[tokio::test]
+async fn ssa_movie_upload_validates_content_and_replaces_webvtt_in_the_same_slot() {
+    let db = database().await;
+    let root = TempRoot::new();
+    let movie = draft_movie(&db, None).await;
+    let app = app::build(db.clone(), &config(root.as_ref()))
+        .await
+        .unwrap();
+    let auth = credentials(&app).await;
+    let path = format!("/api/admin/media/movies/{}/subtitle", movie.id);
+    let detail_path = format!("/api/admin/movies/{}", movie.id);
+
+    let first = subtitle_response(
+        upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version=1"),
+            "old.vtt",
+            "text/vtt",
+            VTT,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let old_id = Uuid::parse_str(first["id"].as_str().unwrap()).unwrap();
+    let old = media_asset::Entity::find_by_id(old_id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut invalid_utf8 = SSA.as_bytes().to_vec();
+    invalid_utf8.push(0xff);
+    let oversized = vec![b'a'; 5 * 1024 * 1024 + 1];
+    let ass = SSA
+        .replace("v4.00", "v4.00+")
+        .replace("Marked,", "Layer,")
+        .replace("Marked=0", "0");
+    let ass_styles = SSA.replace("[Events]", "[V4+ Styles] ; ASS\r\n[Events]");
+    let no_dialogue = SSA.replace("Dialogue:", "Comment:");
+    let invalid_time = SSA.replace("0:00:03.00", "0:99:03.00");
+    let backwards_time = SSA.replace("0:00:03.00", "0:00:00.00");
+    for (name, mime, bytes, status, code) in [
+        (
+            "renamed-vtt.ssa",
+            "text/plain",
+            VTT,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "media_content_mismatch",
+        ),
+        (
+            "renamed-ass.ssa",
+            "text/plain",
+            ass.as_bytes(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "media_content_mismatch",
+        ),
+        (
+            "ass-style.ssa",
+            "text/x-ssa",
+            ass_styles.as_bytes(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "media_content_mismatch",
+        ),
+        (
+            "bad-encoding.ssa",
+            "text/x-ssa",
+            invalid_utf8.as_slice(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "media_content_mismatch",
+        ),
+        (
+            "no-dialogue.ssa",
+            "text/x-ssa",
+            no_dialogue.as_bytes(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "media_content_mismatch",
+        ),
+        (
+            "invalid-time.ssa",
+            "text/x-ssa",
+            invalid_time.as_bytes(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "media_content_mismatch",
+        ),
+        (
+            "backwards-time.ssa",
+            "text/x-ssa",
+            backwards_time.as_bytes(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "media_content_mismatch",
+        ),
+        (
+            "renamed-ssa.ass",
+            "text/plain",
+            SSA.as_bytes(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "media_content_mismatch",
+        ),
+        (
+            "wrong-mime.ssa",
+            "text/vtt",
+            SSA.as_bytes(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "subtitle_format_unsupported",
+        ),
+        (
+            "too-large.ssa",
+            "text/x-ssa",
+            oversized.as_slice(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "",
+        ),
+    ] {
+        let response =
+            upload_test_subtitle(&app, &auth, &format!("{path}?version=2"), name, mime, bytes)
+                .await;
+        let body = subtitle_response(response, status).await;
+        assert_eq!(
+            body["code"].as_str().unwrap_or_default(),
+            code,
+            "{name}: {body}"
+        );
+    }
+    let detail = subtitle_response(
+        subtitle_admin_request(&app, &auth, "GET", &detail_path, Value::Null).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["version"], 2);
+    assert_eq!(detail["subtitle"]["id"], first["id"]);
+    let old_file = root.as_ref().join(&old.storage_key);
+    assert_eq!(tokio::fs::read(&old_file).await.unwrap(), VTT);
+
+    let replaced = subtitle_response(
+        upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version=2"),
+            "字幕.SSA",
+            "text/plain; charset=utf-8",
+            SSA.as_bytes(),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(replaced["version"], 3);
+    assert_eq!(replaced["mime_type"], "text/x-ssa");
+    assert_eq!(replaced["original_name"], "字幕.SSA");
+    assert!(!old_file.exists());
+    assert!(
+        media_asset::Entity::find_by_id(old_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let id = Uuid::parse_str(replaced["id"].as_str().unwrap())
+        .unwrap()
+        .simple()
+        .to_string();
+    let key = format!("subtitle/{}/{id}.ssa", &id[..2]);
+    let detail = subtitle_response(
+        subtitle_admin_request(&app, &auth, "GET", &detail_path, Value::Null).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["subtitle"]["url"], format!("/media/{key}"));
+    assert_eq!(detail["subtitle"]["local_path"], format!("/media/{key}"));
+    assert_eq!(
+        tokio::fs::read(root.as_ref().join(key)).await.unwrap(),
+        SSA.as_bytes()
+    );
+}
+
+/// 验证 ASS 保存原始文件，拒绝错误版本与时间，替换时同步清理旧文件。
+#[tokio::test]
+async fn ass_movie_upload_validates_and_replaces_original_bytes() {
+    let db = database().await;
+    let root = TempRoot::new();
+    let movie = draft_movie(&db, None).await;
+    let app = app::build(db.clone(), &config(root.as_ref()))
+        .await
+        .unwrap();
+    let auth = credentials(&app).await;
+    let path = format!("/api/admin/media/movies/{}/subtitle", movie.id);
+    let ass = SSA
+        .replace("v4.00", "v4.00+")
+        .replace("[V4 Styles]", "[V4+ Styles]")
+        .replace("Marked,", "Layer,")
+        .replace("Marked=0", "0");
+    let added = subtitle_response(
+        upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version=1"),
+            "字幕.ASS",
+            "text/x-ass",
+            ass.as_bytes(),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(added["mime_type"], "text/x-ass");
+    assert_eq!(added["original_name"], "字幕.ASS");
+    let id = Uuid::parse_str(added["id"].as_str().unwrap())
+        .unwrap()
+        .simple()
+        .to_string();
+    let previous = root
+        .as_ref()
+        .join(format!("subtitle/{}/{id}.ass", &id[..2]));
+    assert_eq!(tokio::fs::read(&previous).await.unwrap(), ass.as_bytes());
+
+    for invalid in [
+        SSA.to_owned(),
+        ass.replace("v4.00+", "v4.00++"),
+        ass.replace("[V4+ Styles]", "[V4 Styles]"),
+        ass.replace("0:00:03.00", "0:00:00.00"),
+        ass.replace("Dialogue:", "Comment:"),
+    ] {
+        let rejected = subtitle_response(
+            upload_test_subtitle(
+                &app,
+                &auth,
+                &format!("{path}?version=2"),
+                "invalid.ass",
+                "text/x-ass",
+                invalid.as_bytes(),
+            )
+            .await,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        )
+        .await;
+        assert_eq!(rejected["code"], "media_content_mismatch");
+        assert_eq!(tokio::fs::read(&previous).await.unwrap(), ass.as_bytes());
+    }
+    let replaced = subtitle_response(
+        upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version=2"),
+            "updated.vtt",
+            "text/vtt",
+            VTT,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(replaced["version"], 3);
+    assert!(!previous.exists());
+}
+
+/// 验证电影字幕替换、无效输入、回滚与删除均遵守版本和同步清理规则。
+#[tokio::test]
+async fn webvtt_movie_upload_replaces_removes_and_preserves_on_failure() {
+    let db = database().await;
+    let root = TempRoot::new();
+    let movie = draft_movie(&db, None).await;
+    let app = app::build(db.clone(), &config(root.as_ref()))
+        .await
+        .unwrap();
+    let auth = credentials(&app).await;
+    let path = format!("/api/admin/media/movies/{}/subtitle", movie.id);
+    let detail_path = format!("/api/admin/movies/{}", movie.id);
+
+    let initial = subtitle_response(
+        upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version=1"),
+            "字幕.VTT",
+            "application/octet-stream",
+            VTT,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(initial["version"], 2);
+    assert_eq!(initial["mime_type"], "text/vtt");
+    assert_eq!(initial["original_name"], "字幕.VTT");
+    let first_id = Uuid::parse_str(initial["id"].as_str().unwrap()).unwrap();
+    let key = format!(
+        "subtitle/{}/{}.vtt",
+        &first_id.simple().to_string()[..2],
+        first_id.simple()
+    );
+    assert_eq!(
+        tokio::fs::read(root.as_ref().join(&key)).await.unwrap(),
+        VTT
+    );
+    let detail = subtitle_response(
+        subtitle_admin_request(&app, &auth, "GET", &detail_path, Value::Null).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["subtitle"]["id"], initial["id"]);
+    assert_eq!(detail["subtitle"]["local_path"], format!("/media/{key}"));
+
+    let oversized = vec![b'a'; 5 * 1024 * 1024 + 1];
+    for (name, bytes, version, expected) in [
+        ("bad.srt", VTT, 2, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        (
+            "bad.vtt",
+            b"WEBVTT\n\n00:00.000 --> 00:03.000\n\xff",
+            2,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            "bad.vtt",
+            b"WEBVTT\n\n00:02.000 --> 00:01.000\nReversed",
+            2,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            "bad.vtt",
+            b"WEBVTT\n\nNOTE text\n00:00.000 --> 00:02.000\nNot a cue",
+            2,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            "large.vtt",
+            oversized.as_slice(),
+            2,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        ("stale.vtt", VTT, 1, StatusCode::CONFLICT),
+    ] {
+        let response = upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version={version}"),
+            name,
+            "text/vtt",
+            bytes,
+        )
+        .await;
+        assert_eq!(response.status(), expected, "{name}");
+    }
+    // 触发旧资产记录删除失败，验证事务回滚后同一文件及版本仍可继续替换。
+    db.execute_unprepared("CREATE TABLE test_protected_subtitle (asset_id uuid REFERENCES media_asset(id)); INSERT INTO test_protected_subtitle SELECT id FROM media_asset WHERE purpose = 'subtitle'").await.unwrap();
+    let failed = upload_test_subtitle(
+        &app,
+        &auth,
+        &format!("{path}?version=2"),
+        "rollback.vtt",
+        "text/vtt",
+        VTT,
+    )
+    .await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        tokio::fs::read(root.as_ref().join(&key)).await.unwrap(),
+        VTT
+    );
+    let detail = subtitle_response(
+        subtitle_admin_request(&app, &auth, "GET", &detail_path, Value::Null).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["version"], 2);
+    assert_eq!(detail["subtitle"]["id"], initial["id"]);
+    db.execute_unprepared("DROP TABLE test_protected_subtitle")
+        .await
+        .unwrap();
+
+    let replaced = subtitle_response(
+        upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version=2"),
+            "new.vtt",
+            "text/vtt",
+            b"WEBVTT\r\r00:00.000 --> 00:03.000\rNew",
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(replaced["version"], 3);
+    assert!(!root.as_ref().join(key).exists());
+    assert!(
+        media_asset::Entity::find_by_id(first_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let replaced_id = Uuid::parse_str(replaced["id"].as_str().unwrap()).unwrap();
+    let replaced_asset = media_asset::Entity::find_by_id(replaced_id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let removed = subtitle_response(
+        subtitle_admin_request(
+            &app,
+            &auth,
+            "DELETE",
+            &format!("{path}?version=3"),
+            Value::Null,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(removed, json!({"version": 4}));
+    assert!(!root.as_ref().join(replaced_asset.storage_key).exists());
+    assert!(
+        media_asset::Entity::find_by_id(replaced_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let detail = subtitle_response(
+        subtitle_admin_request(&app, &auth, "GET", &detail_path, Value::Null).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["subtitle"], Value::Null);
+
+    for status in ["published", "archived"] {
+        db.execute_unprepared(&format!("UPDATE movie SET status = '{status}'"))
+            .await
+            .unwrap();
+        let response = upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version=4"),
+            "draft-only.vtt",
+            "text/vtt",
+            VTT,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response = subtitle_admin_request(
+            &app,
+            &auth,
+            "DELETE",
+            &format!("{path}?version=4"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    // 重新绑定字幕，再替换视频，确认两个槽位可独立更新且永久删除计入两类文件。
+    db.execute_unprepared("UPDATE movie SET status = 'draft'")
+        .await
+        .unwrap();
+    let mut exact_limit = b"WEBVTT\n\nNOTE ".to_vec();
+    let cue = b"\n\n00:00.000 --> 00:03.000\nAt the limit\n";
+    exact_limit.resize(5 * 1024 * 1024 - cue.len(), b'a');
+    exact_limit.extend_from_slice(cue);
+    let subtitle = subtitle_response(
+        upload_test_subtitle(
+            &app,
+            &auth,
+            &format!("{path}?version=4"),
+            "at-limit.vtt",
+            "text/plain; charset=utf-8",
+            &exact_limit,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(subtitle["byte_size"], 5 * 1024 * 1024);
+    assert_eq!(subtitle["mime_type"], "text/vtt");
+    let mut video_ids = Vec::new();
+    for version in [5, 6] {
+        let video_path = format!(
+            "/api/admin/media/movies/{}/video?version={version}",
+            movie.id
+        );
+        let video = app
+            .clone()
+            .oneshot(multipart_request(
+                video_path,
+                Some(&auth.0),
+                Some(&auth.1),
+                "https://harbor.test",
+            ))
+            .await
+            .unwrap();
+        let video = subtitle_response(video, StatusCode::OK).await;
+        assert_eq!(video["version"], version + 1);
+        video_ids.push(Uuid::parse_str(video["id"].as_str().unwrap()).unwrap());
+    }
+    assert_ne!(video_ids[0], video_ids[1]);
+    assert!(
+        media_asset::Entity::find_by_id(video_ids[0])
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let detail = subtitle_response(
+        subtitle_admin_request(&app, &auth, "GET", &detail_path, Value::Null).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["subtitle"]["id"], subtitle["id"]);
+    let impact = subtitle_response(
+        subtitle_admin_request(
+            &app,
+            &auth,
+            "GET",
+            &format!("{detail_path}/delete-impact"),
+            Value::Null,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(impact["media_count"], 2);
+    let removed = subtitle_response(
+        subtitle_admin_request(&app, &auth, "DELETE", &detail_path, json!({"version": 7})).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(removed["deleted_media_count"], 2);
+    for slot in ["video", "subtitle"] {
+        let path = detail[slot]["local_path"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("/media/")
+            .unwrap();
+        assert!(!root.as_ref().join(path).exists());
+    }
+}
+
+/// 验证发布剧集内的草稿单集可用 SSA 替换 WebVTT，且层级删除同步收回字幕。
+#[tokio::test]
+async fn ssa_episode_upload_checks_parent_version_and_cascades_removal() {
+    let db = database().await;
+    let root = TempRoot::new();
+    let app = app::build(db.clone(), &config(root.as_ref()))
+        .await
+        .unwrap();
+    let auth = credentials(&app).await;
+
+    for deletion in ["subtitle", "episode", "season", "series"] {
+        let series_id = Uuid::new_v4();
+        let season_id = Uuid::new_v4();
+        let episode_id = Uuid::new_v4();
+        db.execute_unprepared(&format!(
+            "INSERT INTO series (id, name, status) VALUES ('{series_id}', 'Series', 'published');
+             INSERT INTO season (id, series_id, number) VALUES ('{season_id}', '{series_id}', 1);
+             INSERT INTO episode (id, season_id, number, name) VALUES ('{episode_id}', '{season_id}', 1, 'Pilot')"
+        )).await.unwrap();
+        let path = format!("/api/admin/media/episodes/{episode_id}/subtitle");
+        let added = subtitle_response(
+            upload_test_subtitle(
+                &app,
+                &auth,
+                &format!("{path}?version=1&series_version=1"),
+                "original.vtt",
+                "text/vtt",
+                VTT,
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(added["version"], 2);
+        assert_eq!(added["series_version"], 2);
+        let original = Uuid::parse_str(added["id"].as_str().unwrap()).unwrap();
+        let original_asset = media_asset::Entity::find_by_id(original)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            upload_test_subtitle(
+                &app,
+                &auth,
+                &format!("{path}?version=2&series_version=1"),
+                "stale.vtt",
+                "text/vtt",
+                VTT,
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            upload_test_subtitle(
+                &app,
+                &auth,
+                &format!("{path}?version=2"),
+                "missing-parent.vtt",
+                "text/vtt",
+                VTT,
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(root.as_ref().join(&original_asset.storage_key).exists());
+        let new = subtitle_response(
+            upload_test_subtitle(
+                &app,
+                &auth,
+                &format!("{path}?version=2&series_version=2"),
+                "updated.ssa",
+                "text/x-ssa",
+                SSA.as_bytes(),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(new["version"], 3);
+        assert_eq!(new["series_version"], 3);
+        assert_eq!(new["mime_type"], "text/x-ssa");
+        assert!(!root.as_ref().join(&original_asset.storage_key).exists());
+        assert!(
+            media_asset::Entity::find_by_id(original)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let new_id = Uuid::parse_str(new["id"].as_str().unwrap()).unwrap();
+        let new_asset = media_asset::Entity::find_by_id(new_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let series_path = format!("/api/admin/series/{series_id}");
+        let detail = subtitle_response(
+            subtitle_admin_request(&app, &auth, "GET", &series_path, Value::Null).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            detail["seasons"][0]["episodes"][0]["subtitle"]["id"],
+            new["id"]
+        );
+        let season_path = format!("{series_path}/seasons/{season_id}");
+        let episode_path = format!("{season_path}/episodes/{episode_id}");
+        if deletion == "subtitle" {
+            let stale = subtitle_admin_request(
+                &app,
+                &auth,
+                "DELETE",
+                &format!("{path}?version=3&series_version=2"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(stale.status(), StatusCode::CONFLICT);
+            for status in ["published", "archived"] {
+                db.execute_unprepared(&format!(
+                    "UPDATE episode SET status = '{status}' WHERE id = '{episode_id}'"
+                ))
+                .await
+                .unwrap();
+                let response = upload_test_subtitle(
+                    &app,
+                    &auth,
+                    &format!("{path}?version=3&series_version=3"),
+                    "draft-only.vtt",
+                    "text/vtt",
+                    VTT,
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+                let response = subtitle_admin_request(
+                    &app,
+                    &auth,
+                    "DELETE",
+                    &format!("{path}?version=3&series_version=3"),
+                    Value::Null,
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+            }
+            assert!(root.as_ref().join(&new_asset.storage_key).exists());
+            db.execute_unprepared(&format!(
+                "UPDATE episode SET status = 'draft' WHERE id = '{episode_id}'"
+            ))
+            .await
+            .unwrap();
+            let removed = subtitle_response(
+                subtitle_admin_request(
+                    &app,
+                    &auth,
+                    "DELETE",
+                    &format!("{path}?version=3&series_version=3"),
+                    Value::Null,
+                )
+                .await,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(removed, json!({"version": 4, "series_version": 4}));
+            let detail = subtitle_response(
+                subtitle_admin_request(&app, &auth, "GET", &series_path, Value::Null).await,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(detail["seasons"][0]["episodes"][0]["subtitle"], Value::Null);
+        } else {
+            let delete_path = match deletion {
+                "series" => {
+                    db.execute_unprepared(&format!(
+                        "UPDATE series SET status = 'archived' WHERE id = '{series_id}'"
+                    ))
+                    .await
+                    .unwrap();
+                    series_path
+                }
+                "season" => season_path,
+                _ => episode_path,
+            };
+            let impact = subtitle_response(
+                subtitle_admin_request(
+                    &app,
+                    &auth,
+                    "GET",
+                    &format!("{delete_path}/delete-impact"),
+                    Value::Null,
+                )
+                .await,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(impact["media_count"], 1);
+            let removed = subtitle_response(
+                subtitle_admin_request(&app, &auth, "DELETE", &delete_path, json!({"version": 3}))
+                    .await,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(removed["deleted_media_count"], 1);
+        }
+        assert!(!root.as_ref().join(new_asset.storage_key).exists());
+        assert!(
+            media_asset::Entity::find_by_id(new_id)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}

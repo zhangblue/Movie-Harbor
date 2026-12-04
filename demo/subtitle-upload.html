@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>字幕上传 Demo · Movie Harbor</title>
+  <link rel="stylesheet" href="../frontend/packages/ui/src/theme.css">
+  <link rel="stylesheet" href="../frontend/admin-web/src/styles.css">
+  <style>
+    [hidden] { display: none !important; }
+    .admin-header { padding-inline: max(24px, calc((100vw - 1060px) / 2)); }
+    .demo-label { margin-left: auto; color: var(--mh-color-text-muted); font-size: 12px; }
+    .admin-layout { width: min(1060px, calc(100% - 48px)); margin-top: 38px; grid-template-columns: 192px minmax(0, 1fr); }
+    .sidebar { padding: 10px; }
+    .sidebar .eyebrow { margin: 3px 0 5px; }
+    .admin-title-row { align-items: center; }
+    .context { margin: 7px 0 0; }
+    .state { border: 1px solid #6a5735; border-radius: 999px; background: #342a1b; padding: 4px 11px; color: #f0c968; white-space: nowrap; font-size: 12px; font-weight: 700; }
+    .state[data-published="true"] { border-color: #315a4b; background: #193127; color: var(--mh-color-success); }
+    .media-form { border: 1px solid var(--mh-color-border); border-radius: 14px; background: var(--mh-color-surface); overflow: hidden; }
+    .form-heading, .media-section, .form-footer { padding: 20px 24px; }
+    .form-heading h2, .media-section h3 { margin: 0; font-size: 16px; }
+    .form-heading, .media-section { border-bottom: 1px solid var(--mh-color-border); }
+    .media-section { display: grid; gap: 12px; }
+    .media-heading, .file-row, .choose-file, .form-footer { display: flex; align-items: center; gap: 12px; }
+    .media-heading span, .file-detail, .help { color: var(--mh-color-text-muted); font-size: 12px; }
+    .file-row { min-width: 0; padding: 10px 12px; border: 1px solid var(--mh-color-border); border-radius: 9px; background: #111620; }
+    .file-type { display: grid; place-items: center; flex: 0 0 38px; height: 34px; border-radius: 7px; background: #27334a; color: #dbe5fa; font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+    .file-copy { min-width: 0; overflow-wrap: anywhere; }
+    .file-detail { display: block; margin-top: 2px; }
+    .file-copy strong { font-size: 13px; }
+    .choose-file { flex-wrap: wrap; }
+    .file-input { position: absolute; width: 1px; height: 1px; margin: -1px; clip-path: inset(50%); }
+    .file-trigger { display: inline-flex; align-items: center; }
+    .file-input:focus-visible + .file-trigger { box-shadow: var(--mh-focus-ring); }
+    .choose-file .help { margin: 0; }
+    .text-link { width: fit-content; color: #a9bff0; text-underline-offset: 3px; font-size: 12px; }
+    .message { margin: 0; }
+    .message:empty { display: none; }
+    .error { color: var(--mh-color-danger); }
+    .success { color: var(--mh-color-success); }
+    .form-footer { justify-content: space-between; flex-wrap: wrap; background: #121720; }
+    @media (max-width: 700px) {
+      .admin-header { height: 64px; padding-inline: 16px; gap: 12px; }
+      .admin-layout { width: calc(100% - 32px); margin-top: 18px; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+      .sidebar { display: flex; flex-wrap: wrap; gap: 4px; }
+      .sidebar .eyebrow { flex-basis: 100%; }
+      .sidebar .side-link { width: auto; padding: 8px; margin: 0; }
+      .form-heading, .media-section, .form-footer { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="admin-header">
+    <span class="brand"><span class="brand-mark" aria-hidden="true">M</span>Movie Harbor</span>
+    <span class="admin-label">管理后台</span>
+    <span class="demo-label">交互 Demo</span>
+  </header>
+  <div class="admin-layout">
+    <nav class="sidebar" aria-label="演示场景">
+      <p class="eyebrow">演示场景</p>
+      <button class="side-link" type="button" data-scene="movie" aria-current="page">电影草稿</button>
+      <button class="side-link" type="button" data-scene="episode">单集草稿</button>
+      <button class="side-link" type="button" data-scene="published">已发布电影</button>
+    </nav>
+    <main class="admin-content">
+      <header class="admin-title-row">
+        <div>
+          <h1 id="title">编辑电影草稿</h1>
+          <p class="context" id="context">沿海来信</p>
+        </div>
+        <span class="state" id="state">草稿</span>
+      </header>
+
+      <form class="media-form">
+        <header class="form-heading"><h2>视频与字幕</h2></header>
+        <section class="media-section" aria-labelledby="video-heading">
+          <div class="media-heading"><h3 id="video-heading">视频文件</h3></div>
+          <div class="file-row">
+            <span class="file-type" id="video-type" aria-hidden="true">MP4</span>
+            <div class="file-copy">
+              <strong id="video-name">coastal-letters.mp4</strong>
+              <span class="file-detail" id="video-status">已保存视频</span>
+            </div>
+          </div>
+          <div class="choose-file" id="video-picker">
+            <input class="file-input" id="video-file" type="file" accept=".mp4,.webm,video/mp4,video/webm">
+            <label class="mh-button mh-button--compact file-trigger" for="video-file">替换视频</label>
+          </div>
+          <p class="message error" id="video-error" role="alert"></p>
+        </section>
+
+        <section class="media-section" aria-labelledby="subtitle-heading">
+          <div class="media-heading"><h3 id="subtitle-heading">字幕文件</h3><span>可选</span></div>
+          <div class="file-row">
+            <span class="file-type" aria-hidden="true">VTT</span>
+            <div class="file-copy">
+              <strong id="subtitle-name">尚未上传字幕</strong>
+              <span class="file-detail" id="subtitle-status" hidden></span>
+            </div>
+          </div>
+          <div class="choose-file" id="subtitle-picker">
+            <input class="file-input" id="subtitle-file" type="file" accept=".vtt,text/vtt" aria-describedby="subtitle-help">
+            <label class="mh-button mh-button--compact file-trigger" for="subtitle-file">选择字幕</label>
+            <p class="help" id="subtitle-help">仅支持 UTF-8 WebVTT（.vtt）。可以单独补传字幕。</p>
+          </div>
+          <a class="text-link" id="sample" download="sample.zh.vtt">下载示例字幕</a>
+          <p class="message error" id="subtitle-error" role="alert"></p>
+          <p class="message help" id="readonly" hidden>字幕仅可在草稿状态上传。</p>
+        </section>
+
+        <footer class="form-footer" id="form-footer">
+          <button class="mh-button mh-button--primary" id="save" type="submit" disabled>保存草稿</button>
+          <p class="message success" id="notice" role="status"></p>
+        </footer>
+      </form>
+    </main>
+  </div>
+  <script>
+    const scenes = {
+      movie: { title: "编辑电影草稿", context: "沿海来信", video: "coastal-letters.mp4", subtitle: "" },
+      episode: { title: "编辑单集草稿", context: "沿海来信 · 第 1 季 · 第 2 集「灯塔」", video: "coastal-letters-s01e02.mp4", subtitle: "coastal-letters-s01e02.zh.vtt" },
+      published: { title: "查看已发布电影", context: "远山之夜", video: "mountain-night.mp4", subtitle: "mountain-night.zh.vtt", readOnly: true },
+    };
+    let scene = scenes.movie;
+    const pending = { video: null, subtitle: null };
+    const errors = { video: "", subtitle: "" };
+    let selectionRevision = 0;
+    let validating = false;
+    let notice = "";
+    const fields = Object.fromEntries(
+      Array.from(document.querySelectorAll("[id]"), (element) => [element.id, element]),
+    );
+    const sample = "WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n潮水过后，我们就出发。\n\n00:00:03.500 --> 00:00:06.000\n灯塔还亮着。\n";
+    fields.sample.href = "data:text/vtt;charset=utf-8," + encodeURIComponent(sample);
+
+    // 场景或文件状态改变时，更新当前已保存文件、待保存提示和上传权限。
+    function render() {
+      const readOnly = Boolean(scene.readOnly);
+      fields.title.textContent = scene.title;
+      fields.context.textContent = scene.context;
+      fields.state.textContent = readOnly ? "已发布" : "草稿";
+      fields.state.dataset.published = readOnly;
+      fields["video-type"].textContent = (pending.video?.name ?? scene.video).split(".").at(-1).toUpperCase();
+      fields.readonly.hidden = !readOnly;
+      fields.sample.hidden = readOnly;
+      fields["form-footer"].hidden = readOnly;
+      fields.save.disabled = validating || (!pending.video && !pending.subtitle) || Boolean(errors.video || errors.subtitle);
+      fields.notice.textContent = notice;
+      for (const [kind, label] of [["video", "视频"], ["subtitle", "字幕"]]) {
+        fields[kind + "-name"].textContent = pending[kind]?.name ?? (scene[kind] || "尚未上传" + label);
+        fields[kind + "-status"].textContent = pending[kind] ? "待保存" + label : "已保存" + label;
+        fields[kind + "-status"].hidden = !pending[kind] && !scene[kind];
+        fields[kind + "-picker"].hidden = readOnly;
+        fields[kind + "-file"].disabled = readOnly;
+        fields[kind + "-file"].setAttribute("aria-invalid", String(Boolean(errors[kind])));
+        fields[kind + "-error"].textContent = errors[kind];
+      }
+      fields["subtitle-picker"].querySelector("label").textContent = scene.subtitle ? "替换字幕" : "选择字幕";
+      fields.save.textContent = scene === scenes.episode ? "保存单集草稿" : "保存草稿";
+    }
+
+    // 切换演示场景时丢弃待保存文件，并让旧场景的异步校验结果失效。
+    for (const button of document.querySelectorAll("[data-scene]")) {
+      button.addEventListener("click", () => {
+        if (scene === scenes[button.dataset.scene]) return;
+        document.querySelector("[aria-current='page']").removeAttribute("aria-current");
+        button.setAttribute("aria-current", "page");
+        scene = scenes[button.dataset.scene];
+        selectionRevision++;
+        validating = false;
+        notice = "";
+        for (const kind of ["video", "subtitle"]) {
+          pending[kind] = null;
+          errors[kind] = "";
+          fields[kind + "-file"].value = "";
+        }
+        render();
+      });
+    }
+
+    // 选择视频时记录待替换的文件，独立保留现有字幕。
+    fields["video-file"].addEventListener("change", (event) => {
+      const file = event.target.files[0];
+      if (!file || scene.readOnly) return;
+      event.target.value = "";
+      const supported = /\.(mp4|webm)$/i.test(file.name);
+      pending.video = supported ? file : null;
+      errors.video = supported ? "" : "请选择 .mp4 或 .webm 视频文件。";
+      notice = "";
+      render();
+    });
+
+    // 选择字幕时做本地格式示意校验，成功后加入待保存文件。
+    fields["subtitle-file"].addEventListener("change", async (event) => {
+      const file = event.target.files[0];
+      if (!file || scene.readOnly) return;
+      event.target.value = "";
+      const revision = ++selectionRevision;
+      pending.subtitle = null;
+      errors.subtitle = "";
+      notice = "";
+      validating = true;
+      render();
+
+      let error = "";
+      if (!/\.vtt$/i.test(file.name)) {
+        error = "字幕格式不支持，请选择 .vtt 文件。";
+      } else {
+        try {
+          const prefix = await file.slice(0, 6).arrayBuffer();
+          const hasBom = new Uint8Array(prefix).slice(0, 3).join() === "239,187,191";
+          const data = await file.slice(hasBom ? 3 : 0, hasBom ? 10 : 7).arrayBuffer();
+          const header = new TextDecoder("utf-8", { fatal: true }).decode(data);
+          if (!/^WEBVTT(?:[ \t\r\n]|$)/.test(header)) {
+            error = "读取不到 WEBVTT 文件头，请检查字幕格式。";
+          }
+        } catch {
+          error = "字幕文件读取失败，请检查文件编码。";
+        }
+      }
+
+      // 只采用最近一次选择的校验结果，避免旧文件覆盖新文件。
+      if (revision !== selectionRevision) return;
+      validating = false;
+      errors.subtitle = error;
+      if (!error) pending.subtitle = file;
+      render();
+    });
+
+    // 点击保存时仅更新页面内的示例记录，关闭页面后数据即丢弃。
+    document.querySelector("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (scene.readOnly || fields.save.disabled) return;
+      const saved = [];
+      for (const [kind, label] of [["video", "视频"], ["subtitle", "字幕"]]) {
+        if (!pending[kind]) continue;
+        scene[kind] = pending[kind].name;
+        pending[kind] = null;
+        saved.push(label);
+      }
+      notice = saved.join("和") + "已保存（演示）";
+      render();
+    });
+    render();
+  </script>
+</body>
+</html>

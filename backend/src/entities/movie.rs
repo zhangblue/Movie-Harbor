@@ -12,6 +12,8 @@ pub struct Model {
     pub duration_seconds: Option<i32>,
     pub poster_asset_id: Option<Uuid>,
     pub video_asset_id: Option<Uuid>,
+    /// 可选的独占字幕资产，由字幕上传或移除事务维护。
+    pub subtitle_asset_id: Option<Uuid>,
     pub status: String,
     pub is_private: bool,
     pub version: i64,
@@ -38,6 +40,14 @@ pub enum Relation {
         on_delete = "Restrict"
     )]
     VideoAsset,
+    /// 管理端和播放详情通过该关联读取当前字幕。
+    #[sea_orm(
+        belongs_to = "super::media_asset::Entity",
+        from = "Column::SubtitleAssetId",
+        to = "super::media_asset::Column::Id",
+        on_delete = "Restrict"
+    )]
+    SubtitleAsset,
     #[sea_orm(has_many = "super::movie_genre::Entity")]
     MovieGenre,
 }

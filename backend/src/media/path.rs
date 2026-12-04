@@ -21,7 +21,7 @@ fn controlled_storage_key(key: &str, expected_kind: &str) -> bool {
     else {
         return false;
     };
-    if kind != expected_kind || !matches!(kind, "poster" | "video") {
+    if kind != expected_kind || !matches!(kind, "poster" | "video" | "subtitle") {
         return false;
     }
     let Some((stem, extension)) = file.rsplit_once('.') else {
@@ -37,6 +37,7 @@ fn controlled_storage_key(key: &str, expected_kind: &str) -> bool {
     let extension_allowed = match kind {
         "poster" => matches!(extension, "jpg" | "png" | "webp"),
         "video" => matches!(extension, "mp4" | "webm" | "ogv"),
+        "subtitle" => matches!(extension, "vtt" | "ssa" | "ass"),
         _ => false,
     };
     lowercase_hex(shard, 2)

@@ -123,11 +123,17 @@ pub struct EpisodeResponse {
     pub created_at: String,
     pub updated_at: String,
     pub video: Option<MediaSummary>,
+    /// 已绑定的可选字幕元数据，供后台展示文件和下载操作。
+    pub subtitle: Option<MediaSummary>,
 }
 
 impl EpisodeResponse {
     /// 在组装接口响应时把数据库模型及关联信息转换为响应对象。
-    pub fn new(value: episode::Model, video: Option<media_asset::Model>) -> Result<Self, DbErr> {
+    pub fn new(
+        value: episode::Model,
+        video: Option<media_asset::Model>,
+        subtitle: Option<media_asset::Model>,
+    ) -> Result<Self, DbErr> {
         Ok(Self {
             id: value.id.to_string(),
             season_id: value.season_id.to_string(),
@@ -142,6 +148,9 @@ impl EpisodeResponse {
             updated_at: value.updated_at.to_rfc3339(),
             video: video
                 .map(|asset| MediaSummary::try_from_asset(asset, "video"))
+                .transpose()?,
+            subtitle: subtitle
+                .map(|asset| MediaSummary::try_from_asset(asset, "subtitle"))
                 .transpose()?,
         })
     }

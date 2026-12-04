@@ -157,10 +157,12 @@ export function createMovieHarborClient(config: McpConfig, dependencies: ClientD
     // 工具上传媒体时选择正确的受控目录并发送文件流。
     async upload<T>(path: string, file: CheckedFile, mimeType: string, onProgress?: Progress): Promise<T> {
       const url = controlledUrl(baseUrl, path);
+      const subtitleSlot = /^\/api\/admin\/media\/(movies|episodes)\/[^/]+\/subtitle$/.test(url.pathname);
       const generatedRelative = relative(generatedRoot, file.realPath);
       const inGeneratedRoot = !isAbsolute(generatedRelative) && generatedRelative.split(sep)[0] !== '..';
-      const allowedRoots = inGeneratedRoot ? [generatedRoot] : roots;
-      // 容量采样及目标详情可能已耗时。建立连接前复验原身份，生成大小声明后仍由流核对固定句柄。
+      // 字幕只能使用显式配置的输入目录，不能借用转换文件目录的额外授权。
+      const allowedRoots = !subtitleSlot && inGeneratedRoot ? [generatedRoot] : roots;
+      // 读取目标后重新核对本地文件，后续流使用固定句柄，避免将途中替换的文件送往后端。
       try { await revalidateAllowedFile(file, allowedRoots); }
       catch { throw new MovieHarborClientError('file_changed'); }
       const videoSlot = /^\/api\/admin\/media\/(movies|episodes)\/[^/]+\/video$/.test(url.pathname);

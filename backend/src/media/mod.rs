@@ -89,7 +89,11 @@ pub enum MediaError {
     InvalidFileName,
     InvalidStorageKey,
     UnsupportedType,
+    /// 字幕扩展名或声明类型不支持，拒绝继续读取文件。
+    SubtitleFormatUnsupported,
     ContentMismatch,
+    /// 字幕内容无法通过 UTF-8 或格式校验，保留现有绑定。
+    InvalidSubtitleContent,
     TooLarge,
     StorageCapacityUnavailable,
     StorageSpaceLow {
@@ -127,7 +131,13 @@ impl fmt::Display for MediaError {
             Self::InvalidFileName => "invalid upload filename",
             Self::InvalidStorageKey => "invalid media storage key",
             Self::UnsupportedType => "unsupported media type",
+            Self::SubtitleFormatUnsupported => {
+                "请选择 WebVTT（.vtt）、SSA（.ssa）或 ASS（.ass）字幕文件。"
+            }
             Self::ContentMismatch => "media content does not match its declared type",
+            Self::InvalidSubtitleContent => {
+                "字幕必须是 UTF-8 编码的 WebVTT、SSA 或 ASS 文件，并包含有效的字幕时间。"
+            }
             Self::TooLarge => "upload exceeds configured byte limit",
             Self::StorageCapacityUnavailable => "media storage capacity unavailable",
             Self::StorageSpaceLow { .. } => "insufficient media storage space",
@@ -190,7 +200,10 @@ impl IntoResponse for MediaError {
             Self::StorageCapacityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::UploadIdle => StatusCode::REQUEST_TIMEOUT,
             Self::StorageSpaceLow { .. } => StatusCode::INSUFFICIENT_STORAGE,
-            Self::UnsupportedType | Self::ContentMismatch => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::UnsupportedType
+            | Self::SubtitleFormatUnsupported
+            | Self::ContentMismatch
+            | Self::InvalidSubtitleContent => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::TargetNotFound => StatusCode::NOT_FOUND,
             Self::ReadOnly | Self::VersionConflict | Self::StillReferenced => StatusCode::CONFLICT,
@@ -205,7 +218,8 @@ impl IntoResponse for MediaError {
         // 只公开固定消息和机器码；采样或文件系统错误中的服务器路径不得进入响应。
         let mut body = serde_json::json!({"error": self.to_string()});
         let code = match self {
-            Self::ContentMismatch => "media_content_mismatch",
+            Self::ContentMismatch | Self::InvalidSubtitleContent => "media_content_mismatch",
+            Self::SubtitleFormatUnsupported => "subtitle_format_unsupported",
             Self::ReplacementFailed => "media_replace_failed",
             Self::ReplacementOutcomeUnknown => "media_replace_outcome_unknown",
             Self::ReplacementFinalizationFailed => "media_replace_finalization_failed",
