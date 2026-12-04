@@ -442,7 +442,8 @@ it("uses the same aria-hidden blank poster for an empty or failed preview", asyn
   fixture(movie());
   editor();
   const image = await screen.findByRole("img", { name: "当前海报预览" });
-  fireEvent.error(image);
+  // 图片错误会触发 React 更新，等待提交后再检查占位和原图移除。
+  await act(async () => { fireEvent.error(image); });
   expect(document.querySelector(".poster-blank")).toHaveAttribute("aria-hidden", "true");
   expect(screen.queryByRole("img", { name: "当前海报预览" })).not.toBeInTheDocument();
 });
