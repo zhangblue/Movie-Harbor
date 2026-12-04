@@ -203,8 +203,8 @@ export async function createSeason(seriesId: string, number: number, version: nu
   return requiredResponse(await apiRequest<SeriesResponse, { number: number; version: number }>(apiPath("admin", "series", seriesId, "seasons"), { method: "POST", json: { number, version } }));
 }
 // 在管理操作时更新季，将请求结果或失败交给调用方处理。
-export async function updateSeason(seriesId: string, seasonId: string, number: number, version: number): Promise<SeriesResponse> {
-  return requiredResponse(await apiRequest<SeriesResponse, { number: number; version: number }>(apiPath("admin", "series", seriesId, "seasons", seasonId), { method: "PATCH", json: { number, version } }));
+export async function updateSeason(seriesId: string, seasonId: string, number: number, version: number, name?: string | null): Promise<SeriesResponse> {
+  return requiredResponse(await apiRequest<SeriesResponse, { number: number; version: number; name?: string | null }>(apiPath("admin", "series", seriesId, "seasons", seasonId), { method: "PATCH", json: { number, version, name } }));
 }
 // 在管理操作时删除季，将请求结果或失败交给调用方处理。
 export async function deleteSeason(seriesId: string, seasonId: string, version: number): Promise<DeleteResultResponse> {

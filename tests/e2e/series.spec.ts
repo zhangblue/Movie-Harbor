@@ -57,11 +57,20 @@ test("a series publishes episodes incrementally and archives immediately", async
   const secondVideoFiles = uploadedSince(beforeSecondVideo);
   expect(secondVideoFiles).toHaveLength(1);
 
+  // 已发布的季仍允许改名称，季序号编辑继续锁定。
+  await expect(seasonCard.getByLabel("季序号")).toBeDisabled();
+  await seasonCard.getByLabel("季名称").fill("彩蛋");
+  await seasonCard.getByRole("button", { name: "保存季名称" }).click();
+  await expect(page.getByRole("article", { name: "彩蛋" })).toBeVisible();
+
   const series = (await api.get<Series[]>(`/api/admin/series?name=${encodeURIComponent(name)}`)).find((item) => item.name === name)!;
 
   await page.goto(`/series/${series.id}`);
+  await expect(page.getByRole("button", { name: "彩蛋" })).toBeVisible();
   await expect(page.getByRole("link", { name: /第 1 集 · Pilot/ })).toBeVisible();
   await expect(page.getByRole("link", { name: /第 2 集 · Second Wave/ })).toBeVisible();
+  await page.getByRole("link", { name: /第 1 集 · Pilot/ }).click();
+  await expect(page.getByRole("button", { name: "彩蛋" })).toBeVisible();
   await page.goto("/admin/");
   await expect(page.getByRole("heading", { name: "内容管理" })).toBeVisible();
   const row = page.getByRole("row", { name: new RegExp(name) });
@@ -75,10 +84,10 @@ test("a series publishes episodes incrementally and archives immediately", async
   await page.goto("/admin/");
   const archivedRow = page.getByRole("row", { name: new RegExp(name) });
   await archivedRow.getByRole("button", { name: "查看" }).click();
-  const archivedSeason = page.getByRole("article", { name: "第 1 季" });
-  const expandSeason = archivedSeason.getByRole("button", { name: "展开第 1 季" });
+  const archivedSeason = page.getByRole("article", { name: "彩蛋" });
+  const expandSeason = archivedSeason.getByRole("button", { name: "展开彩蛋" });
   await expandSeason.click();
-  await expect(archivedSeason.getByRole("button", { name: "折叠第 1 季" })).toHaveAttribute("aria-expanded", "true");
+  await expect(archivedSeason.getByRole("button", { name: "折叠彩蛋" })).toHaveAttribute("aria-expanded", "true");
   const firstForDelete = archivedSeason.getByRole("form", { name: /第 1 集 · Pilot/ });
   await firstForDelete.getByRole("button", { name: "归档单集" }).click();
   await firstForDelete.getByRole("button", { name: "单集转为草稿" }).click();
@@ -93,7 +102,7 @@ test("a series publishes episodes incrementally and archives immediately", async
   await secondForDelete.getByRole("button", { name: "归档单集" }).click();
   await secondForDelete.getByRole("button", { name: "单集转为草稿" }).click();
   await archivedSeason.getByRole("button", { name: "删除本季" }).click();
-  await page.getByLabel("输入完整内容名称").fill("第 1 季");
+  await page.getByLabel("输入完整内容名称").fill("彩蛋");
   await page.getByRole("button", { name: "确认永久删除" }).click();
   await expect(page.getByText("内容及其媒体文件已删除")).toBeVisible();
   // 删除第二集后检查其实际文件，确认级联操作完成。

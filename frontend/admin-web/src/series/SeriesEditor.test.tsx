@@ -85,7 +85,11 @@ function fixture(initial = detail(), intercept?: (r: Request) => Response | Prom
     if (url === `${base}/seasons`) { current = { ...current, version: current.version + 1, seasons: [...current.seasons, { id: `s${++sequence}`, number: requestJson<{ number: number }>(r).number, episodes: [] }] }; return json(current, 201); }
     if (season && !url.includes("/episodes")) {
       if (r.method === "DELETE") { current.seasons = current.seasons.filter((s) => s.id !== season.id); current = { ...current, version: current.version + 1 }; return json({ deleted_media_count: season.episodes.filter((ep) => ep.video).length }); }
-      else season.number = requestJson<{ number: number }>(r).number;
+      else {
+        const update = requestJson<{ number: number; name?: string | null }>(r);
+        season.number = update.number;
+        if (update.name !== undefined) season.name = update.name;
+      }
       current = { ...current, version: current.version + 1 }; return json(current);
     }
     if (season && url.endsWith("/episodes")) {
@@ -121,6 +125,24 @@ afterEach(() => { cleanup(); clearCsrfToken(); vi.unstubAllGlobals(); });
 function editor(id: string | null = "series-1") { return render(<SeriesEditor seriesId={id} onBack={() => {}} onExpired={() => {}} />); }
 // 展开第一季，在需要操作单集的测试开始时调用。
 async function expandFirst(user: ReturnType<typeof userEvent.setup>) { await user.click(await screen.findByRole("button", { name: "展开第 1 季" })); }
+
+// 有已发布单集时仍可修改季名，清空后恢复序号显示。
+it("renames a published season and restores its default display name", async () => {
+  const requests = fixture(detail({ status: "published", seasons: [{ id: "s1", number: 1, episodes: [episode({ status: "published" })] }] }));
+  const user = userEvent.setup();
+  editor();
+  await expandFirst(user);
+  expect(screen.getByLabelText("季序号")).toBeDisabled();
+  const name = screen.getByLabelText("季名称");
+  await user.type(name, "彩蛋");
+  await user.click(screen.getByRole("button", { name: "保存季名称" }));
+  await screen.findByRole("heading", { name: "彩蛋" });
+  expect(requests.find((request) => request.url.endsWith("/seasons/s1"))?.body).toMatchObject({ number: 1, name: "彩蛋" });
+  await user.clear(screen.getByLabelText("季名称"));
+  await user.click(screen.getByRole("button", { name: "保存季名称" }));
+  await screen.findByRole("heading", { name: "第 1 季" });
+  expect(requests.filter((request) => request.url.endsWith("/seasons/s1")).at(-1)?.body).toMatchObject({ name: null });
+});
 
 // 验证空白或超限字幕会阻止发布单集，重新选择有效文件后才先保存字幕再发布。
 it.each([0, 5 * 1024 * 1024 + 1])("blocks episode publish for an invalid %s-byte subtitle selection", async (size) => {
@@ -682,16 +704,16 @@ it("does not open child deletion confirmation when authoritative impact cannot l
   expect(requests.some((r) => r.url === episodePath && r.method === "DELETE")).toBe(false);
 });
 
-// 检查字段缺失、误加季标题、预览地址泄漏和取消选择后重置。
-// 验证加载基本信息、仅含序号的季及可释放海报预览。
-it("loads basic information and number-only seasons with a disposable poster preview", async () => {
+// 验证基本信息、空季名称的默认标题和可释放的海报预览。
+it("loads basic information and default season titles with a disposable poster preview", async () => {
   fixture(); const user = userEvent.setup(); const view = editor();
   expect(await screen.findByLabelText("剧集名称")).toHaveValue("长夜航线");
   expect(screen.getByLabelText("首播年份")).toHaveValue(2026);
   expect(screen.getByRole("heading", { name: "基本信息" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "季与单集" })).toBeInTheDocument();
   expect(screen.getByLabelText("季序号")).toHaveValue(1);
-  expect(screen.queryByLabelText("季名称")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("季名称")).toHaveValue("");
+  expect(screen.getByLabelText("季名称")).toHaveAttribute("placeholder", "第 1 季");
   const input = screen.getByLabelText("海报文件");
   await user.upload(input, new File(["a"], "a.png", { type: "image/png" }));
   fireEvent.change(input, { target: { files: [] } });

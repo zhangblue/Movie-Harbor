@@ -1,3 +1,4 @@
+import { seasonDisplayName } from "@movie-harbor/ui";
 import { useState } from "react";
 import type { PublicSeason } from "@movie-harbor/api-client";
 import { orderedPlayableEpisodes, orderSeasons, type OrderedEpisode } from "../series/ordering";
@@ -20,7 +21,7 @@ export function EpisodePicker({ seriesName, seasons, current, select }: {
       {orderedSeasons.map((season) => <button key={season.id} type="button"
         className={`pill${seasonNumber === season.number ? " is-active" : ""}`}
         aria-pressed={seasonNumber === season.number}
-        onClick={() => setPickedSeason({ episodeId: current.id, number: season.number })}>第 {season.number} 季</button>)}
+        onClick={() => setPickedSeason({ episodeId: current.id, number: season.number })}>{seasonDisplayName(season.number, season.name)}</button>)}
     </div>
     <div className="episode-picker-list">
       {episodes.map((episode) => <button key={episode.id} type="button"

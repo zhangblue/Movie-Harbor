@@ -6,6 +6,9 @@ import {
   apiContentVisibility,
   apiLifecycleEpisode,
   apiLifecycleParent,
+  batchPublishInput,
+  batchPublishOutput,
+  batchSeriesVersions,
   setContentVisibilityInput,
   setContentVisibilityOutput,
   transitionContentLifecycleInput,
@@ -193,7 +196,9 @@ const publishValidationReasons = {
 };
 
 // 读取并验证已确认内容后执行合法状态转换，逐步返回可核对的结果。
-export async function transitionContentLifecycle(input: unknown, client: MovieHarborClient, expectedSeriesVersion?: number) {
+export async function transitionContentLifecycle(
+  input: unknown, client: MovieHarborClient, expectedSeriesVersion?: number, signal?: AbortSignal,
+) {
   const parsed = transitionContentLifecycleInput.parse(input);
   const path = parsed.content_type === 'episode'
     ? contentPath('series', parsed.series_id) + '/seasons/' + parsed.season_id + '/episodes/' + parsed.content_id
@@ -206,7 +211,7 @@ export async function transitionContentLifecycle(input: unknown, client: MovieHa
   if (parsed.content_type === 'episode' && parent?.id !== parsed.series_id) {
     throw new MovieHarborClientError('invalid_response');
   }
-  // 字幕流程先核对父剧集版本，转换时须继续使用同一确认快照。
+  // 字幕和批量发布流程携带父剧确认版本，转换时须继续采用同一确认链。
   if (expectedSeriesVersion !== undefined && parent?.version !== expectedSeriesVersion) {
     throw new MovieHarborClientError('version_conflict', 409);
   }
@@ -226,6 +231,8 @@ export async function transitionContentLifecycle(input: unknown, client: MovieHa
   const transitionedThrough: LifecycleStatus[] = [];
   let current = initial;
   for (const target of transitionSteps(initial.status, parsed.target_status)) {
+    // 读取期间若批次已被取消，禁止开启写入；已发出的请求则继续核对结果。
+    signal?.throwIfAborted();
     try {
       const result = readLifecycleResponse(parsed, await client.json('POST', path + '/' + lifecycleActions[target], {
         version: current.version,
@@ -266,6 +273,53 @@ export async function transitionContentLifecycle(input: unknown, client: MovieHa
   }, summary + (suggestParentPublish ? '父剧集仍需单独确认发布。' : ''));
 }
 
+// 按确认清单逐个发布，在同批中先处理单集，再发布显式选中的整剧。
+export async function batchPublishContent(input: unknown, client: MovieHarborClient, signal?: AbortSignal): Promise<ToolResult> {
+  const { items } = batchPublishInput.parse(input);
+  const seriesVersions = batchSeriesVersions(items);
+  type BatchResult = z.output<typeof batchPublishOutput>['items'][number];
+  const results: BatchResult[] = [];
+
+  // 按原索引保存结果，方便调用方逐项对照，实际写入时则把整剧放到最后。
+  const indexed = items.map((item, index) => ({ item, index }));
+  const ordered = [...indexed.filter(({ item }) => item.content_type !== 'series'),
+    ...indexed.filter(({ item }) => item.content_type === 'series')];
+  for (const { item, index } of ordered) {
+    signal?.throwIfAborted();
+    const { content_type, content_id, version } = item;
+    const identity = item.content_type === 'episode'
+      ? { content_type: item.content_type, content_id, series_id: item.series_id, season_id: item.season_id }
+      : { content_type, content_id };
+    const expectedParentVersion = item.content_type === 'episode' ? seriesVersions.get(item.series_id) : undefined;
+    try {
+      // 仅使用本批已确认的单集结果推进父版本，避免用新读到的版本掩盖并发修改。
+      const publishVersion = item.content_type === 'series' ? seriesVersions.get(item.content_id) ?? version : version;
+      const { structuredContent: result } = await transitionContentLifecycle({
+        ...identity, version: publishVersion, target_status: 'published', confirmed: true,
+      }, client, expectedParentVersion, signal);
+      if (result.content_type === 'episode' && item.content_type === 'episode') {
+        seriesVersions.set(item.series_id, result.series_version);
+      }
+      results[index] = { ...identity, outcome: result.transitioned_through.length ? 'published' : 'already_published', result };
+    } catch (error) {
+      if (!(error instanceof MaintenanceFailure || error instanceof MovieHarborClientError)) throw error;
+      // 单个目标失败时保留安全错误与可核对快照，其余目标继续由各自版本校验。
+      const evidence = error instanceof MaintenanceFailure && error.details.commit_status === 'unknown'
+        ? {
+          commit_status: 'unknown' as const,
+          current_status: error.details.current_status as LifecycleStatus | null,
+          current_version: error.details.current_version as number | null,
+        } : {};
+      results[index] = { ...identity, outcome: 'failed', code: error.code, message: error.message, ...evidence };
+    }
+  }
+
+  const count = results.filter(item => item.outcome === 'published').length;
+  const failed = results.filter(item => item.outcome === 'failed').length;
+  return toolResult(batchPublishOutput, { items: results },
+    `已发布 ${count} 项，已是发布状态 ${results.length - count - failed} 项，失败 ${failed} 项。`);
+}
+
 // SDK 默认把抛出的异常压成文本，因此在工具边界保留固定错误码和恢复快照。
 async function maintenanceResult(operation: Promise<ToolResult>): Promise<CallToolResult> {
   try {
@@ -287,6 +341,14 @@ export function registerContentMaintenanceTools(server: McpServer, client: Movie
     outputSchema: setContentVisibilityOutput,
     annotations: destructiveAnnotations,
   }, input => maintenanceResult(setContentVisibility(input, client)));
+
+  // 批量入口仅开放发布动作，使用同一套单项校验保留全部结果。
+  server.registerTool('batch_publish_content', {
+    description: '经用户明确确认后，批量发布清单中指定的电影、单集和整剧，每次最多 20 项。提供每项当前版本；同批单集先于整剧发布，返回逐项结果。',
+    inputSchema: batchPublishInput,
+    outputSchema: batchPublishOutput,
+    annotations: destructiveAnnotations,
+  }, (input, context) => batchPublishContent(input, client, context.mcpReq.signal));
 
   server.registerTool('transition_content_lifecycle', {
     description: '经用户明确确认后发布、归档或转草稿。发布需要单独确认；单集和父剧集分别操作。已发布内容转草稿时先归档，操作前须说明下线影响。',

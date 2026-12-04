@@ -8,6 +8,8 @@ pub struct Model {
     pub id: Uuid,
     pub series_id: Uuid,
     pub number: i32,
+    /// 自定义显示名称，空值由展示层按季序号生成默认标题。
+    pub name: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

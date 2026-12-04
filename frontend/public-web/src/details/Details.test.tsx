@@ -57,6 +57,19 @@ it("shows the same aria-hidden blank poster when artwork is missing or fails", a
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
 });
 
+// 自定义季名用于季切换和标题，季序号仍决定排序。
+it("shows the custom season name without changing season order", async () => {
+  window.history.replaceState(null, "", "/series/series-1");
+  const named = { ...series, seasons: series.seasons.map(season => season.number === 2 ? { ...season, name: "彩蛋" } : season) };
+  serve(url => url.pathname === "/api/catalog/series/series-1" ? json(named) : json({}, 404));
+  const user = userEvent.setup();
+  render(<App />);
+  const picker = await screen.findByRole("group", { name: "选择季" });
+  expect(within(picker).getAllByRole("button").map(button => button.textContent)).toEqual(["第 1 季", "彩蛋"]);
+  await user.click(within(picker).getByRole("button", { name: "彩蛋" }));
+  expect(screen.getByRole("heading", { name: "彩蛋" })).toBeInTheDocument();
+});
+
 // 验证：按季和集排序、切换季并只使用接口返回的单集名称。
 it("orders seasons and episodes, switches season, and uses only API-returned administrator episode names", async () => {
   window.history.replaceState(null, "", "/series/series-1");

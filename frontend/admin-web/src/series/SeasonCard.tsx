@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { SeasonResponse, SeriesResponse } from "@movie-harbor/api-client";
-import { Button, Field } from "@movie-harbor/ui";
+import { Button, Field, seasonDisplayName } from "@movie-harbor/ui";
 import { EpisodeRow, type EpisodeActions } from "./EpisodeRow";
-import { canChangeSeason, knownStatus, permits } from "./permissions";
+import { canChangeSeason, canRenameSeason, knownStatus, permits } from "./permissions";
 
 // 展示待创建单集输入，在新增季或单集草稿时使用。
 function NewEpisode({ number, disabled, create, remove, changeNumber }: { number: number; disabled: boolean; create: (number: number, name: string) => Promise<boolean>; remove: () => void; changeNumber: (number: number) => void }) {
@@ -17,18 +17,21 @@ function NewEpisode({ number, disabled, create, remove, changeNumber }: { number
 export function SeasonCard({ series, season, disabled, initialEpisode, expanded, onToggle, actions, create, update, remove }: {
   series: SeriesResponse; season: SeasonResponse; disabled: boolean; initialEpisode: boolean; actions: EpisodeActions;
   expanded: boolean; onToggle: () => void;
-  create: (number: number, name: string) => Promise<boolean>; update: (number: number) => void; remove: () => void;
+  create: (number: number, name: string) => Promise<boolean>; update: (number: number, name?: string | null) => void; remove: () => void;
 }) {
   const [number, setNumber] = useState(String(season.number));
+  const [name, setName] = useState(season.name ?? "");
+  const title = seasonDisplayName(season.number, season.name);
   const [drafts, setDrafts] = useState<{ key: number; number: number }[]>(initialEpisode ? [{ key: 0, number: 1 }] : []);
   const next = useRef(1);
   const bodyId = useId();
   useEffect(() => setNumber(String(season.number)), [season.number]);
+  useEffect(() => setName(season.name ?? ""), [season.name]);
   const canAdd = knownStatus(series.status) && permits(series, "add_episode") && permits(season, "add_episode");
-  return <article className="series-season" aria-label={`第 ${season.number} 季`}>
+  return <article className="series-season" aria-label={title}>
     <div className="series-season-summary">
-      <button type="button" className="series-season-toggle" aria-expanded={expanded} aria-controls={bodyId} aria-label={`${expanded ? "折叠" : "展开"}第 ${season.number} 季`} onClick={onToggle}><span aria-hidden="true">{expanded ? "⌄" : "›"}</span></button>
-      <h3>第 {season.number} 季</h3>
+      <button type="button" className="series-season-toggle" aria-expanded={expanded} aria-controls={bodyId} aria-label={`${expanded ? "折叠" : "展开"}${title}`} onClick={onToggle}><span aria-hidden="true">{expanded ? "⌄" : "›"}</span></button>
+      <h3>{title}</h3>
       <span className="series-season-count">{season.episodes.length} 集</span>
     </div>
     <div id={bodyId} className="series-season-body" hidden={!expanded}>
@@ -39,6 +42,14 @@ export function SeasonCard({ series, season, disabled, initialEpisode, expanded,
         </form>
         <Button className="series-season-action" variant="danger" disabled={disabled || !canChangeSeason(series, season, "delete")} onClick={remove}>删除本季</Button>
       </div>
+      <form className="movie-inline-fields series-season-number-form" onSubmit={(event) => {
+        // 单独保存名称时使用已保存季序号，避免同时提交尚未保存的改号。
+        event.preventDefault();
+        if (canRenameSeason(series, season)) update(season.number, name.trim() || null);
+      }}>
+        <Field label="季名称" className="movie-field-medium"><input placeholder={seasonDisplayName(season.number)} value={name} disabled={disabled || !canRenameSeason(series, season)} onChange={(event) => setName(event.target.value)} /></Field>
+        <Button className="series-season-action" type="submit" disabled={disabled || !canRenameSeason(series, season)}>保存季名称</Button>
+      </form>
       {!canChangeSeason(series, season, "edit") && <p>存在已发布单集或权限受限，季序号与删除已锁定。</p>}
       {season.episodes.map((episode) => <EpisodeRow key={episode.id} episode={episode} disabled={disabled || !knownStatus(series.status)} actions={actions} />)}
       {drafts.map((draft) => <NewEpisode key={draft.key} number={draft.number} disabled={disabled || !canAdd} create={create} changeNumber={(number) => setDrafts((values) => values.map((value) => value.key === draft.key ? { ...value, number } : value))} remove={() => setDrafts((values) => values.filter((v) => v.key !== draft.key))} />)}

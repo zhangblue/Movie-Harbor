@@ -1,5 +1,6 @@
 use crate::{
     auth::{self, AuthState, mcp::ManagementPrincipal},
+    content::Patch,
     media::LocalMediaStorage,
     movies::dto::{DeleteImpactResponse, DeleteResultResponse},
     route_params::parse_uuid,
@@ -17,7 +18,8 @@ use super::{
     dto::{
         ChildDeleteImpactResponse, CreateEpisodeRequest, CreateSeasonRequest, CreateSeriesRequest,
         EpisodeEnvelope, EpisodeVersionRequest, PrivacyRequest, SeriesListQuery, SeriesResponse,
-        UpdateEpisodeRequest, UpdateSeasonRequest, UpdateSeriesRequest, VersionRequest,
+        SetSeasonNameRequest, UpdateEpisodeRequest, UpdateSeasonRequest, UpdateSeriesRequest,
+        VersionRequest,
     },
     service::{
         self, CreateEpisodeCommand, CreateSeasonCommand, DeleteEpisodeCommand, DeleteSeasonCommand,
@@ -68,6 +70,10 @@ pub fn router(
         .route(
             "/api/admin/series/{series_id}/seasons/{season_id}",
             patch(update_season).delete(delete_season),
+        )
+        .route(
+            "/api/admin/series/{series_id}/seasons/{season_id}/name",
+            patch(set_season_name),
         )
         .route(
             "/api/admin/series/{series_id}/seasons/{season_id}/delete-impact",
@@ -186,6 +192,7 @@ async fn create_season(
         series_id: parse_uuid(series_id, SeriesError::Invalid)?,
         expected_series_version: input.version,
         number: input.number,
+        name: input.name,
     };
     let response = match principal {
         ManagementPrincipal::Admin(_) => service::create_season(&state.db, command).await?,
@@ -207,11 +214,36 @@ async fn update_season(
                 series_id: parse_uuid(series_id, SeriesError::Invalid)?,
                 season_id: parse_uuid(season_id, SeriesError::Invalid)?,
                 expected_series_version: input.version,
-                number: input.number,
+                number: Some(input.number),
+                name: input.name,
             },
         )
         .await?,
     ))
+}
+
+/// 使用季名称专用路由修改或清空名称，供 MCP 在原有并发规则下维护剧集。
+async fn set_season_name(
+    State(state): State<SeriesState>,
+    Path((series_id, season_id)): Path<(String, String)>,
+    Json(input): Json<SetSeasonNameRequest>,
+) -> Result<Json<SeriesResponse>, SeriesError> {
+    if matches!(input.name, Patch::Missing) {
+        return Err(SeriesError::Validation(vec!["name"]));
+    }
+    // 名称路由不提交季号，后续在事务内核对层级和版本并保留当前季号。
+    let response = service::update_season(
+        &state.db,
+        UpdateSeasonCommand {
+            series_id: parse_uuid(series_id, SeriesError::Invalid)?,
+            season_id: parse_uuid(season_id, SeriesError::Invalid)?,
+            expected_series_version: input.version,
+            number: None,
+            name: input.name,
+        },
+    )
+    .await?;
+    Ok(Json(response))
 }
 
 /// 在删除季请求中检查层级与状态并同步清理其媒体。

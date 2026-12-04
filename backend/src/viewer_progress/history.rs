@@ -64,7 +64,7 @@ pub async fn list(
             format!(
                 "SELECT CASE WHEN m.id IS NOT NULL THEN 'movie' ELSE 'episode' END AS kind,
                         COALESCE(m.id, e.id) AS id, COALESCE(m.name, e.name) AS name,
-                        s.id AS series_id, s.name AS series_name, se.number AS season_number,
+                        s.id AS series_id, s.name AS series_name, se.number AS season_number, se.name AS season_name,
                         e.number AS episode_number, m.year,
                         COALESCE(m.is_private, s.is_private) AS is_private,
                         (SELECT a.storage_key FROM media_asset a

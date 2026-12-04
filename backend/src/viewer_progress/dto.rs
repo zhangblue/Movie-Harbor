@@ -140,6 +140,9 @@ pub struct HistoryItem {
     pub series_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub season_number: Option<i32>,
+    /// 自定义季名称，只在确有设置时提供。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episode_number: Option<i32>,
     pub year: Option<i32>,

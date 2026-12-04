@@ -65,17 +65,29 @@ pub struct ChildDeleteImpactResponse {
 }
 
 #[derive(Debug, Deserialize)]
-/// 创建季请求，供管理路由读取季序号及父版本。
+/// 创建季请求，含季序号、可选名称及父版本。
 pub struct CreateSeasonRequest {
     pub version: i64,
     pub number: i32,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-/// 修改季请求，供管理路由读取新序号及父版本。
+/// 修改季请求，省略名称时保留原值，显式空值恢复默认。
 pub struct UpdateSeasonRequest {
     pub version: i64,
     pub number: i32,
+    #[serde(default)]
+    pub name: Patch<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+/// 独立修改季名称时只接收父版本和显式提供的季名称。
+pub struct SetSeasonNameRequest {
+    pub version: i64,
+    #[serde(default)]
+    pub name: Patch<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,6 +173,8 @@ impl EpisodeResponse {
 pub struct SeasonResponse {
     pub id: String,
     pub number: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub episodes: Vec<EpisodeResponse>,
 }
 
@@ -170,6 +184,7 @@ impl SeasonResponse {
         Self {
             id: value.id.to_string(),
             number: value.number,
+            name: value.name,
             episodes,
         }
     }

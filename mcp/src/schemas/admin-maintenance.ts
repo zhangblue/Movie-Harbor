@@ -17,7 +17,9 @@ const inputVersion = z.int(invalidParameters).positive(invalidParameters);
 // 单集与顶层内容沿用相同状态集合，输入错误与其他维护参数一致。
 const inputStatus = z.enum(status.options, invalidParameters);
 // 为已确认的维护操作复用内容标识、乐观版本和独立确认字段。
-const maintenanceFields = { content_id: canonicalId, version: inputVersion, confirmed: z.literal(true, invalidParameters) };
+const targetFields = { content_id: canonicalId, version: inputVersion };
+// 仅批次整体或单次维护操作接收确认，目标定义本身不携带确认。
+const maintenanceFields = { ...targetFields, confirmed: z.literal(true, invalidParameters) };
 
 // 只接受明确确认、携带版本的电影或整剧访问范围修改。
 export const setContentVisibilityInput = z.strictObject({
@@ -68,6 +70,41 @@ export const transitionContentLifecycleInput = z.discriminatedUnion('content_typ
   }, invalidParameters),
 ], invalidParameters);
 
+// 批量发布的每一项只接受明确标识和版本，单集必须附带完整层级。
+const batchPublishTarget = z.discriminatedUnion('content_type', [
+  z.strictObject({ ...targetFields, content_type: z.literal('movie') }, invalidParameters),
+  z.strictObject({ ...targetFields, content_type: z.literal('series') }, invalidParameters),
+  z.strictObject({
+    ...targetFields, content_type: z.literal('episode'), series_id: canonicalId, season_id: canonicalId, series_version: inputVersion,
+  }, invalidParameters),
+], invalidParameters);
+
+// 从确认清单提取父版本，供发布前校验和同批子集结果推进版本。
+export function batchSeriesVersions(items: z.output<typeof batchPublishTarget>[]): Map<string, number> {
+  const versions = new Map<string, number>();
+  for (const item of items) {
+    if (item.content_type === 'series') versions.set(item.content_id, item.version);
+    if (item.content_type === 'episode') versions.set(item.series_id, item.series_version);
+  }
+  return versions;
+}
+
+// 在任何写入前拒绝空批次、过大的清单和重复目标，包括使用不同大小写或层级重复指定同一单集。
+export const batchPublishInput = z.strictObject({
+  confirmed: maintenanceFields.confirmed,
+  items: z.array(batchPublishTarget, invalidParameters).min(1, invalidParameters).max(20, invalidParameters)
+    .refine(items => new Set(items.map(item => item.content_type + ':' + item.content_id)).size === items.length,
+      '批量发布清单中不可重复指定同一内容。')
+    .refine(items => {
+      const versions = batchSeriesVersions(items);
+      return items.every(item => {
+        if (item.content_type === 'series') return versions.get(item.content_id) === item.version;
+        if (item.content_type === 'episode') return versions.get(item.series_id) === item.series_version;
+        return true;
+      });
+    }, '同一剧集及其单集必须使用一致的父剧版本。'),
+}, invalidParameters);
+
 // 解析访问范围详情和写入响应时只读取本工具使用的字段。
 export const apiContentVisibility = z.object({ id, version, is_private: z.boolean() });
 // 解析电影或整剧状态响应时保留身份、状态和实际版本。
@@ -102,6 +139,21 @@ export const transitionContentLifecycleOutput = z.discriminatedUnion('content_ty
   z.strictObject({ ...lifecycleResultFields, content_type: z.literal('series') }),
   z.strictObject({ ...lifecycleResultFields, content_type: z.literal('episode'), series_version: version }),
 ]);
+
+// 逐项保留原请求标识和结果，失败回执最多公开固定错误和经过核验的状态。
+export const batchPublishOutput = z.object({
+  items: z.array(z.object({
+    content_type: z.enum(['movie', 'series', 'episode']), content_id: id,
+    series_id: id.optional(), season_id: id.optional(),
+  }).and(z.discriminatedUnion('outcome', [
+    z.object({ outcome: z.enum(['published', 'already_published']), result: transitionContentLifecycleOutput }),
+    z.object({
+      outcome: z.literal('failed'), code: z.string(), message: z.string(),
+      commit_status: z.literal('unknown').optional(), current_status: status.nullable().optional(),
+      current_version: version.nullable().optional(),
+    }),
+  ]))),
+});
 
 // 沿用管理内容 API 页码上限，供缺视频请求和响应校验。
 const missingVideoPageNumber = inputVersion.max(1_000_000, invalidParameters);

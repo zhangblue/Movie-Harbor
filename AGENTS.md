@@ -20,6 +20,8 @@
 - `docs/superpowers/plans/2026-09-14-published-series-view-collapse.md`
 - `docs/superpowers/specs/2026-09-14-season-editor-collapse-design.md`
 - `docs/superpowers/plans/2026-09-14-season-editor-collapse.md`
+- `docs/superpowers/specs/2026-12-04-season-display-names-design.md`
+- `docs/superpowers/plans/2026-12-04-season-display-names.md`
 - `docs/superpowers/specs/2026-09-15-admin-and-public-content-pagination-design.md`
 - `docs/superpowers/plans/2026-09-15-admin-and-public-content-pagination.md`
 - `docs/superpowers/specs/2026-09-16-admin-media-path-and-json-export-design.md`
@@ -98,7 +100,7 @@
 ## 领域约束
 
 - 首版内容形态固定为电影和剧集。
-- 剧集层级是“剧集 → 季 → 集”；季只保存季序号，单集名称必须由管理员输入。
+- 剧集层级是“剧集 → 季 → 集”。季按序号排序，季名称可自定义，留空时使用默认显示。单集名称必须由管理员输入。
 - 电影、剧集和单集拥有草稿、已发布、已归档状态；只有草稿允许编辑。
 - 已发布内容必须先归档，才能转回草稿或永久删除。
 - 不设回收站，永久删除不可恢复。
