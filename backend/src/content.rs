@@ -54,6 +54,26 @@ pub fn normalize_required(value: String) -> Result<String, ContentRuleError> {
     }
 }
 
+// 为内容目录和管理列表构造字面子串搜索模式，查询端使用 `ESCAPE '!'`。
+pub(crate) fn literal_contains_pattern(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+
+    let mut pattern = String::with_capacity(value.len() + 2);
+    pattern.push('%');
+    for character in value.chars() {
+        // 用户输入中的 `%`、`_` 和 `!` 都按普通字符匹配。
+        if matches!(character, '!' | '%' | '_') {
+            pattern.push('!');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    Some(pattern)
+}
+
 // 要求长整数字段大于零，供内容字段校验调用。
 pub fn require_positive_i64(value: i64) -> Result<(), ContentRuleError> {
     (value > 0).then_some(()).ok_or(ContentRuleError::Invalid)
@@ -184,5 +204,21 @@ impl TargetState {
             (self, current),
             (Self::Draft, "draft") | (Self::Published, "published") | (Self::Archived, "archived")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::literal_contains_pattern;
+
+    // 验证公开目录与管理列表共用的搜索模式只把外层百分号视为通配符。
+    #[test]
+    fn literal_search_trims_and_escapes_metacharacters() {
+        assert_eq!(literal_contains_pattern(None), None);
+        assert_eq!(literal_contains_pattern(Some(" \t ")), None);
+        assert_eq!(
+            literal_contains_pattern(Some("  海_报! 100%  ")).as_deref(),
+            Some("%海!_报!! 100!%%")
+        );
     }
 }

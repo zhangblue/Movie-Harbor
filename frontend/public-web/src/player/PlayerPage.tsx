@@ -4,8 +4,9 @@ import { getMovieDetail, getSeriesDetail, type SeriesDetail } from "@movie-harbo
 import { Loading, NotFound, RequestError } from "../app/RequestState";
 import { PageHeading } from "../app/PageHeading";
 import { usePublicRequest } from "../app/usePublicRequest";
-import { EpisodePicker } from "./EpisodePicker";
 import { orderedPlayableEpisodes, type OrderedEpisode } from "../series/ordering";
+import { EpisodePicker } from "./EpisodePicker";
+import { playbackPath } from "./playbackPath";
 import { getRecentEpisode, setRecentEpisode } from "./progressStore";
 import { VideoPlayer } from "./VideoPlayer";
 
@@ -65,7 +66,7 @@ function LoadedSeriesPlayer({ detail, episodeId, navigate, resume }: {
 
   useEffect(() => {
     // 未指定单集时替换为最近观看或首集地址，便于刷新和分享当前播放位置。
-    if (!episodeId && selected) navigate(seriesPlaybackPath(detail.id, selected.id), true);
+    if (!episodeId && selected) navigate(playbackPath({ kind: "episode", seriesId: detail.id, id: selected.id }), true);
   }, [detail.id, episodeId, navigate, selected?.id]);
   useEffect(() => {
     // 选集确定后记录最近观看，下一次进入剧集时可恢复该单集。
@@ -86,7 +87,7 @@ function LoadedSeriesPlayer({ detail, episodeId, navigate, resume }: {
   const choose = (episode: OrderedEpisode) => {
     setRecentEpisode(`series:${detail.id}`, episode.id, undefined, viewerId);
     if (viewerId) void syncProgress();
-    navigate(seriesPlaybackPath(detail.id, episode.id));
+    navigate(playbackPath({ kind: "episode", seriesId: detail.id, id: episode.id }));
   };
   return <section className="player-page">
     <PageHeading title={`第 ${selected.number} 集 · ${selected.name}`} eyebrow={`${detail.name} · 第 ${selected.seasonNumber} 季`}
@@ -112,9 +113,4 @@ function LoadedSeriesPlayer({ detail, episodeId, navigate, resume }: {
       <EpisodePicker key={selected.id} seriesName={detail.name} seasons={detail.seasons} current={selected} select={choose} />
     </div>
   </section>;
-}
-
-// 在剧集播放导航时编码剧集和单集标识并生成路径。
-function seriesPlaybackPath(seriesId: string, episodeId: string) {
-  return `/series/${encodeURIComponent(seriesId)}/play/${encodeURIComponent(episodeId)}`;
 }

@@ -4,6 +4,7 @@ import {
   acknowledgeAnonymousProgress,
   acknowledgeViewerProgress,
   clearAnonymousProgress,
+  countPendingProgressOperations,
   readProgressSnapshot,
   toMergeRequest,
 } from "./progressStore";
@@ -16,7 +17,7 @@ export async function synchronizeViewerProgress(
 ): Promise<boolean> {
   try {
     let first = true;
-    while (first || pendingCount(toMergeRequest(readProgressSnapshot(viewerId, storage))) > 0) {
+    while (first || countPendingProgressOperations(toMergeRequest(readProgressSnapshot(viewerId, storage))) > 0) {
       first = false;
       const request = toMergeRequest(readProgressSnapshot(viewerId, storage));
       const snapshot = await mergeViewerProgress(request, viewerId);
@@ -24,8 +25,9 @@ export async function synchronizeViewerProgress(
       acknowledgeViewerProgress(request, snapshot, viewerId, storage);
       applyViewerProgressSnapshot(snapshot, viewerId, storage);
       // 非法或不完整回执若没有推进队列则停止本轮，避免页面被无限同步阻塞。
-      if (pendingCount(request) > 0
-        && pendingCount(toMergeRequest(readProgressSnapshot(viewerId, storage))) >= pendingCount(request)) return false;
+      const sentCount = countPendingProgressOperations(request);
+      if (sentCount > 0
+        && countPendingProgressOperations(toMergeRequest(readProgressSnapshot(viewerId, storage))) >= sentCount) return false;
     }
     return true;
   } catch {
@@ -43,7 +45,7 @@ export async function mergeAnonymousProgress(
   try {
     while (true) {
       const request = toMergeRequest(readProgressSnapshot(undefined, storage));
-      if (pendingCount(request) === 0) break;
+      if (countPendingProgressOperations(request) === 0) break;
       const snapshot = await mergeViewerProgress(request, viewerId);
       if (!isCurrent()) return false;
       applyViewerProgressSnapshot(snapshot, viewerId, storage);
@@ -56,9 +58,4 @@ export async function mergeAnonymousProgress(
     // 匿名数据必须保留到服务端确认，失败时让用户下次登录重试。
     return false;
   }
-}
-
-// 统计批量协议中的实际操作数，供多批同步判断队列是否耗尽。
-function pendingCount(request: ReturnType<typeof toMergeRequest>) {
-  return request.progress.length + request.cursors.length + request.removals.length;
 }

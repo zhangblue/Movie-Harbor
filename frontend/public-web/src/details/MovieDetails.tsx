@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { getMovieDetail } from "@movie-harbor/api-client";
 import { Loading, RequestError } from "../app/RequestState";
 import { usePublicRequest } from "../app/usePublicRequest";
+import { playbackPath } from "../player/playbackPath";
 import { DetailsLayout } from "./DetailsLayout";
 
 // 由应用路由渲染电影详情并请求公开数据。
@@ -12,6 +13,6 @@ export function MovieDetails({ id }: { id: string }) {
   if (state.status === "loading") return <Loading />;
   if (state.status === "error") return <RequestError error={state.error} retry={retry} />;
   return <DetailsLayout detail={state.data}>
-    {state.data.video_url ? <a className="play-button" href={`/movies/${encodeURIComponent(id)}/play`} aria-label="播放电影">▶ 播放</a> : <p>暂无可播放视频。</p>}
+    {state.data.video_url ? <a className="play-button" href={playbackPath({ kind: "movie", id })} aria-label="播放电影">▶ 播放</a> : <p>暂无可播放视频。</p>}
   </DetailsLayout>;
 }

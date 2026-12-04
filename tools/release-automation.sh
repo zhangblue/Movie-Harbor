@@ -49,9 +49,18 @@ find_release() {
     jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | if length <= 1 then .[0] else error("Multiple releases for tag") end'
 }
 
+# 在复用或验收附件时，确认 GitHub 已上传同名文件且 SHA-256 与本地一致。
+release_asset_matches() {
+  local asset=$1 records=$2 digest
+  digest=$(sha256sum -- "$asset") || return 1
+  jq -e --arg asset "$asset" --arg digest "sha256:${digest%% *}" '
+    [.[] | select(.name == $asset and .state == "uploaded" and .digest == $digest)] | length == 1
+  ' <<<"$records" >/dev/null
+}
+
 # 创建或更新草稿前检查本地附件，上传后逐个比对 GitHub 记录的摘要。
 upload_draft() {
-  local artifact_dir=$1 template_dir asset checksum existing release_id uploaded digest arch recorded attempt
+  local artifact_dir=$1 template_dir asset checksum existing release_id uploaded uploaded_assets arch recorded attempt
   local assets=() missing=()
   template_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   cd -- "$artifact_dir"
@@ -81,13 +90,11 @@ upload_draft() {
   release_id=$(jq -er '.id' <<<"$existing")
   # 重试仅补传缺失的附件。已上传的同名附件必须与本次构建完全一致。
   for asset in "${assets[@]}"; do
-    recorded=$(jq -c --arg asset "$asset" '[.assets[] | select(.name == $asset)] | .[0]' <<<"$existing")
-    if [[ "$recorded" == null ]]; then
+    recorded=$(jq -c --arg asset "$asset" '[.assets[] | select(.name == $asset)] | .[0:1]' <<<"$existing")
+    if [[ "$recorded" == '[]' ]]; then
       missing+=("$asset")
     else
-      digest=$(sha256sum -- "$asset")
-      jq -e --arg digest "sha256:${digest%% *}" '.state == "uploaded" and .digest == $digest' <<<"$recorded" >/dev/null ||
-        fail "Existing asset differs from this build: $asset"
+      release_asset_matches "$asset" "$recorded" || fail "Existing asset differs from this build: $asset"
     fi
   done
   if (( ${#missing[@]} > 0 )); then
@@ -98,11 +105,9 @@ upload_draft() {
   fi
   uploaded=$(gh api "repos/${GH_REPO}/releases/$release_id")
   jq -e --arg tag "$tag" '.draft == true and .tag_name == $tag' <<<"$uploaded" >/dev/null || fail "Draft changed: $tag"
+  uploaded_assets=$(jq -c '.assets' <<<"$uploaded")
   for asset in "${assets[@]}"; do
-    digest=$(sha256sum -- "$asset")
-    jq -e --arg asset "$asset" --arg digest "sha256:${digest%% *}" '
-      [.assets[] | select(.name == $asset and .state == "uploaded" and .digest == $digest)] | length == 1
-    ' <<<"$uploaded" >/dev/null || fail "Could not verify uploaded asset: $asset"
+    release_asset_matches "$asset" "$uploaded_assets" || fail "Could not verify uploaded asset: $asset"
   done
   jq -r '.html_url // empty' <<<"$uploaded"
 }

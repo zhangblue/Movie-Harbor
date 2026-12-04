@@ -1,3 +1,4 @@
+use crate::content::literal_contains_pattern;
 use sea_orm::FromQueryResult;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -243,11 +244,7 @@ impl TryFrom<AdminContentRequest> for AdminContentFilter {
             None => None,
             Some(_) => return Err(()),
         };
-        let name_pattern = value
-            .name
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty())
-            .map(|name| format!("%{}%", escape_like(&name)));
+        let name_pattern = literal_contains_pattern(value.name.as_deref());
         let (page, offset) = admin_content_pagination(value.page)?;
         Ok(Self {
             kind,
@@ -258,19 +255,6 @@ impl TryFrom<AdminContentRequest> for AdminContentFilter {
             offset,
         })
     }
-}
-
-// 转义名称筛选中的 LIKE 元字符，供构造字面匹配条件时调用。
-fn escape_like(value: &str) -> String {
-    // 转义 LIKE 通配符及转义符本身，使名称筛选按管理员输入的字面内容匹配。
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        if matches!(character, '!' | '%' | '_') {
-            escaped.push('!');
-        }
-        escaped.push(character);
-    }
-    escaped
 }
 
 #[derive(Debug, Serialize)]

@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { PosterFrame } from "@movie-harbor/ui";
 import { PosterPrivacyBadge } from "../app/PosterPrivacyBadge";
 import { useViewer } from "../auth/ViewerContext";
-import { applyViewerProgressSnapshot, getProgress, readProgressSnapshot, toMergeRequest } from "../player/progressStore";
+import { playbackPath } from "../player/playbackPath";
+import { applyViewerProgressSnapshot, countPendingProgressOperations, getProgress, readProgressSnapshot, toMergeRequest } from "../player/progressStore";
 
 // 按当前设备时区格式化海报上的日期；排序仍使用完整的保存时间。
 function formatWatchDate(timestamp: string) {
@@ -54,7 +55,7 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
       try {
         if (page === 1) {
           const pending = toMergeRequest(readProgressSnapshot(viewerId));
-          if (pending.progress.length || pending.cursors.length || pending.removals.length) await syncProgress();
+          if (countPendingProgressOperations(pending) > 0) await syncProgress();
         }
         if (ignore || !isCurrent()) return;
         const data = await listViewerHistory(page, viewerId, query);
@@ -109,8 +110,8 @@ export function HistoryPage({ viewerId, isCurrent, navigate }: {
           applyViewerProgressSnapshot({ progress: [record], cursors: [], results: [] }, viewerId);
           const progress = getProgress(key, undefined, viewerId);
           if (progress && !progress.completed && progress.position > 0) {
-            const id = encodeURIComponent(item.id);
-            navigate(item.kind === "movie" ? `/movies/${id}/play?resume=1` : `/series/${encodeURIComponent(item.series_id)}/play/${id}?resume=1`);
+            // 规范进度确认可续播后，跳转到具体视频并传递恢复位置的参数。
+            navigate(playbackPath(item.kind === "movie" ? item : { kind: "episode", seriesId: item.series_id, id: item.id }, true));
             return;
           }
           if (!progress) {
