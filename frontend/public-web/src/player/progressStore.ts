@@ -122,6 +122,12 @@ export function toMergeRequest(state: ProgressState): ViewerProgressMergeRequest
   }).slice(0, 500);
   return { progress: selected.filter(x => x.type === "progress").map(x => x.value) as ViewerProgressMergeRequest["progress"], cursors: selected.filter(x => x.type === "cursor").map(x => x.value) as ViewerProgressMergeRequest["cursors"], removals: selected.filter(x => x.type === "removal").map(x => x.value) as ViewerProgressMergeRequest["removals"] };
 }
+
+// 同步和历史页读取批次后，用实际操作数判断是否仍有待上传的数据。
+export function countPendingProgressOperations(request: ViewerProgressMergeRequest) {
+  return request.progress.length + request.cursors.length + request.removals.length;
+}
+
 // 应用服务端规范快照；较新的本地写入不被迟到响应覆盖。
 export function applyViewerProgressSnapshot(snapshot: ViewerProgressSnapshot, viewerId: string, storage?: Storage) {
   const state = readState(storage, viewerId);

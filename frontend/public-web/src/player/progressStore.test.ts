@@ -3,6 +3,7 @@ import {
   PROGRESS_STORAGE_KEY,
   completeProgress,
   clearProgress,
+  countPendingProgressOperations,
   getProgress,
   getRecentEpisode,
   markProgressRemoved,
@@ -35,6 +36,15 @@ describe("playback progress storage", () => {
   beforeEach(() => vi.stubGlobal("localStorage", new MemoryStorage()));
   // 写入场景开始前清空存储，确保所有记录均来自当前用例。
   beforeEach(() => localStorage.clear());
+
+  // 验证同步入口会把播放位置、最近单集和移除记录都计入待上传批次。
+  it("counts all kinds of pending playback operations", () => {
+    expect(countPendingProgressOperations(toMergeRequest(readProgressSnapshot()))).toBe(0);
+    saveProgress("movie:one", 40, 100);
+    setRecentEpisode("series:two", "episode-1");
+    markProgressRemoved("series", "three");
+    expect(countPendingProgressOperations(toMergeRequest(readProgressSnapshot()))).toBe(3);
+  });
 
   // 验证：电影和单集进度在同一版本化存储中按键隔离。
   it("isolates movie and episode progress in one versioned namespace", () => {

@@ -2,7 +2,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::media::path::controlled_media_url;
+use crate::{content::literal_contains_pattern, media::path::controlled_media_url};
 
 pub const DEFAULT_PAGE_SIZE: u64 = 20;
 pub const MAX_PAGE_SIZE: u64 = 100;
@@ -90,11 +90,7 @@ impl TryFrom<CatalogRequest> for CatalogFilter {
         i64::try_from(offset).map_err(|_| ())?;
         let window = offset.checked_add(size).ok_or(())?;
         i64::try_from(window).map_err(|_| ())?;
-        let search_pattern = value
-            .q
-            .map(|query| query.trim().to_owned())
-            .filter(|query| !query.is_empty())
-            .map(|query| format!("%{}%", escape_like(&query)));
+        let search_pattern = literal_contains_pattern(value.q.as_deref());
         let mut genre_ids = match value.genres {
             None => Vec::new(),
             Some(genres) if genres.is_empty() => return Err(()),
@@ -133,19 +129,6 @@ impl TryFrom<CatalogRequest> for CatalogFilter {
             window,
         })
     }
-}
-
-// 转义搜索内容中的 LIKE 元字符，供目录筛选构造时调用。
-fn escape_like(value: &str) -> String {
-    // 对 `%`、`_` 和转义符本身进行转义，使访客输入始终按普通文本匹配。
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        if matches!(character, '!' | '%' | '_') {
-            escaped.push('!');
-        }
-        escaped.push(character);
-    }
-    escaped
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -3,6 +3,7 @@ import { getSeriesDetail } from "@movie-harbor/api-client";
 import { Loading, RequestError } from "../app/RequestState";
 import { usePublicRequest } from "../app/usePublicRequest";
 import { DetailsLayout, durationLabel } from "./DetailsLayout";
+import { playbackPath } from "../player/playbackPath";
 import { orderEpisodes, orderSeasons } from "../series/ordering";
 
 // 由应用路由渲染剧集详情和按季排列的单集。
@@ -32,7 +33,7 @@ export function SeriesDetails({ id }: { id: string }) {
           const duration = durationLabel(episode.duration_seconds);
           return <li key={episode.id}>
             {episode.video_url ? <a className="episode-card" aria-label={`${label}，${duration}`}
-              href={`/series/${encodeURIComponent(id)}/play/${encodeURIComponent(episode.id)}`}>
+              href={playbackPath({ kind: "episode", seriesId: id, id: episode.id })}>
               <span className="episode-name">{label}</span><span className="episode-duration">{duration}</span>
             </a> : <div className="episode-card is-unavailable">
               <span className="episode-name">{label}（暂无可播放视频）</span><span className="episode-duration">{duration}</span>
