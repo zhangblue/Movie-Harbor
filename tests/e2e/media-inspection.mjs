@@ -17,7 +17,9 @@ export function createMediaInspector({ workspaceRoot, runDir, mediaDir }, execut
   const read = args => execute("docker", [...prefix, ...args], { encoding: "utf8", timeout: 30000 });
   // 只接受应用的规范媒体键，避免 stat 扩大为任意容器文件检查。
   function controlled(path) {
-    if (!/^\/media\/(poster|video)\/[a-f0-9]{2}\/[a-f0-9]{32}\.(jpg|png|webp|mp4|webm|ogv)$/.test(path)) throw new Error("只允许受控媒体路径");
+    const match = /^\/media\/(poster|video|subtitle)\/([a-f0-9]{2})\/\2[a-f0-9]{30}\.([a-z0-9]+)$/.exec(path);
+    const extensions = { poster: ["jpg", "png", "webp"], video: ["mp4", "webm", "ogv"], subtitle: ["vtt", "ssa", "ass"] };
+    if (!match || !extensions[match[1]].includes(match[3])) throw new Error("只允许受控媒体路径");
     return path;
   }
   return {

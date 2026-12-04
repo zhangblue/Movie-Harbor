@@ -324,16 +324,25 @@ pub async fn transition(
     Ok(result)
 }
 
+/// 在电影删除预览和事务中使用同一组独占槽位，确保统计值对应待回收的文件。
+fn movie_asset_ids(model: &movie::Model) -> HashSet<Uuid> {
+    [
+        model.poster_asset_id,
+        model.video_asset_id,
+        model.subtitle_asset_id,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// 在删除预览请求中统计受影响的内容与媒体。
 pub async fn delete_impact(
     db: &DatabaseConnection,
     id: Uuid,
 ) -> Result<DeleteImpactResponse, MovieError> {
     let model = repository::find(db, id).await?;
-    let assets = [model.poster_asset_id, model.video_asset_id]
-        .into_iter()
-        .flatten()
-        .collect::<HashSet<_>>();
+    let assets = movie_asset_ids(&model);
     Ok(DeleteImpactResponse {
         name: model.name,
         version: model.version,
@@ -361,10 +370,7 @@ pub async fn delete(
     if model.status == "published" {
         return Err(MovieError::Conflict);
     }
-    let assets = [model.poster_asset_id, model.video_asset_id]
-        .into_iter()
-        .flatten()
-        .collect::<HashSet<_>>();
+    let assets = movie_asset_ids(&model);
     let asset_ids = assets.into_iter().collect::<Vec<_>>();
     let owned = removal::load_owned_media(&tx, &asset_ids).await?;
     let staged = removal
@@ -400,7 +406,8 @@ async fn response<C: sea_orm::ConnectionTrait>(
     let genres = repository::genres(db, model.id).await?;
     let poster = repository::asset(db, model.poster_asset_id).await?;
     let video = repository::asset(db, model.video_asset_id).await?;
-    Ok(MovieResponse::new(model, genres, poster, video)?)
+    let subtitle = repository::asset(db, model.subtitle_asset_id).await?;
+    Ok(MovieResponse::new(model, genres, poster, video, subtitle)?)
 }
 
 /// 在发布电影前检查必需字段和媒体是否满足发布条件。

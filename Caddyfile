@@ -17,10 +17,45 @@
 		}
 	}
 
-	@public_media path_regexp media ^/media/(poster/[0-9a-f]{2}/[0-9a-f]{32}\.(jpg|png|webp)|video/[0-9a-f]{2}/[0-9a-f]{32}\.(mp4|webm|ogv))$
+	@downloads {
+		method GET HEAD
+		path_regexp download ^/media/download/(video/[0-9a-f]{2}/[0-9a-f]{32}\.(mp4|webm|ogv)|subtitle/[0-9a-f]{2}/[0-9a-f]{32}\.(vtt|ssa|ass))$
+	}
+	handle @downloads {
+		@ssa_download path /media/download/subtitle/*/*.ssa
+		@ass_download path /media/download/subtitle/*/*.ass
+		route {
+			header X-Content-Type-Options nosniff
+			header >Cache-Control "private, no-store"
+			# 先清除客户端附件头，再使用授权服务提供的文件名。重写必须晚于授权。
+			request_header -X-Movie-Harbor-Download-Disposition
+			forward_auth api:3000 {
+				uri /api/media/authorize
+				header_up X-Forwarded-Uri {uri}
+				header_up X-Movie-Harbor-Proxy-Token {$TRUST_PROXY_SECRET}
+				copy_headers Content-Disposition>X-Movie-Harbor-Download-Disposition
+			}
+			header >Content-Disposition {http.request.header.X-Movie-Harbor-Download-Disposition}
+			# 授权通过后按原始下载路径设置字幕类型，再重写至静态文件。
+			header @ssa_download Content-Type "text/x-ssa; charset=utf-8"
+			header @ass_download Content-Type "text/x-ass; charset=utf-8"
+			rewrite * /media/{re.download.1}
+			root * /srv
+			file_server
+		}
+	}
+
+	@public_media path_regexp media ^/media/(poster/[0-9a-f]{2}/[0-9a-f]{32}\.(jpg|png|webp)|video/[0-9a-f]{2}/[0-9a-f]{32}\.(mp4|webm|ogv)|subtitle/[0-9a-f]{2}/[0-9a-f]{32}\.(vtt|ssa|ass))$
 	handle @public_media {
+		@webvtt path /media/subtitle/*/*.vtt
+		@ssa path /media/subtitle/*/*.ssa
+		@ass path /media/subtitle/*/*.ass
 		header X-Content-Type-Options nosniff
 		header >Cache-Control "private, no-store"
+		# 原生轨道和 JASSUB分别接收对应的字幕类型，避免依赖容器的 MIME 表。
+		header @webvtt Content-Type "text/vtt; charset=utf-8"
+		header @ssa Content-Type "text/x-ssa; charset=utf-8"
+		header @ass Content-Type "text/x-ass; charset=utf-8"
 		# 每次媒体读取先向后端校验会话与内容状态，只有获准请求才继续交给文件服务。
 		forward_auth api:3000 {
 			uri /api/media/authorize

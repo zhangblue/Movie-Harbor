@@ -28,6 +28,7 @@ test('server registers the complete atomic tool schemas and exposes its workflow
       '联网', '来源', '年份', '简介', '题材', '单集名称', '海报',
       '四舍五入', '最少 1 分钟', '默认公开', '完整入库计划', '确认失效', '转换', '上传', '发布', '禁止自动发布', '单独确认发布', '下线',
     ]) assert.match(instructions, new RegExp(phrase));
+    assert.match(instructions, /上传指定字幕.*confirmed=true.*必要的归档和转草稿.*无须为转换另行提问.*重新发布须单独确认/);
     assert.doesNotMatch(instructions, /固定.*私密草稿/);
     const listed = await client.listTools();
     const names = listed.tools.map(tool=>tool.name).sort();
@@ -37,6 +38,7 @@ test('server registers the complete atomic tool schemas and exposes its workflow
       'create_movie','create_series','create_season','create_episode','update_movie_metadata','update_series_metadata','update_episode_metadata',
       'update_content_synopsis',
       'upload_movie_video','replace_movie_video','upload_episode_video','replace_episode_video','set_content_visibility','transition_content_lifecycle','set_content_poster','list_missing_videos',
+      'upload_movie_subtitle','upload_episode_subtitle',
       'get_system_overview',
     ].sort());
     assert.ok(listed.tools.every(tool=>tool.inputSchema&&Object.keys(tool.inputSchema).length>0));
@@ -69,6 +71,18 @@ test('server registers the complete atomic tool schemas and exposes its workflow
     assert.match(poster.description ?? '', /补传.*替换.*永久移除旧海报.*删除.*transition_content_lifecycle/);
     assert.match(instructions, /补传.*替换.*海报.*transition_content_lifecycle/);
     assert.doesNotMatch(JSON.stringify(poster.outputSchema), /"remove"|"deleted"/);
+    for (const [name, required] of [
+      ['upload_movie_subtitle', ['confirmed', 'movie_id', 'path', 'version']],
+      ['upload_episode_subtitle', ['confirmed', 'episode_id', 'path', 'season_id', 'series_id', 'series_version', 'version']],
+    ] as const) {
+      const subtitle = listed.tools.find(tool => tool.name === name);
+      assert.ok(subtitle);
+      assert.deepEqual(subtitle.inputSchema.required?.slice().sort(), required);
+      assert.deepEqual(Object.keys(subtitle.inputSchema.properties ?? {}).sort(), [...required, 'replace'].sort());
+      assert.equal(subtitle.inputSchema.additionalProperties, false);
+      assert.deepEqual(subtitle.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+      assert.match(subtitle.description ?? '', /WebVTT.*SSA.*replace.*发布/);
+    }
     const missingVideos = listed.tools.find(tool => tool.name === 'list_missing_videos');
     assert.ok(missingVideos);
     assert.deepEqual(Object.keys(missingVideos.inputSchema.properties ?? {}).sort(), ['content_type', 'page']);

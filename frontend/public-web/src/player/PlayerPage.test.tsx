@@ -1,10 +1,41 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { JASSUBOptions } from "jassub";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "../app/App";
 import { json, movie, series, serve } from "../test/fixtures";
 import { getProgress, getRecentEpisode, saveProgress, setRecentEpisode } from "./progressStore";
+
+// 记录字幕渲染器创建、挂载和销毁，让播放页测试可以验证生命周期。
+const ssaRenderer = vi.hoisted(() => ({
+  create: vi.fn(),
+  setVideo: vi.fn(async () => {}),
+  destroy: vi.fn(async () => {}),
+  terminate: vi.fn(),
+  ready: vi.fn<() => Promise<void>>(),
+  worker: null as EventTarget | null,
+}));
+vi.mock("jassub", () => ({
+  // 模拟异步就绪的浏览器渲染器，在播放页启动字幕时记录传入的脚本。
+  default: class {
+    ready = ssaRenderer.ready();
+    _worker = Object.assign(new EventTarget(), { terminate: ssaRenderer.terminate });
+    setVideo = ssaRenderer.setVideo;
+    destroy = ssaRenderer.destroy;
+
+    // 初始化时记录播放器传入的选项，供测试观察 Worker 和字幕生命周期。
+    constructor(options: JASSUBOptions) {
+      ssaRenderer.create(options);
+      ssaRenderer.worker = this._worker;
+    }
+  },
+}));
+
+// 用最小 WOFF2 文件头模拟站内字体响应，渲染器替身只检查应用加载行为。
+function mockSubtitleFont(url: URL): Response | undefined {
+  if (url.pathname.endsWith("/NotoSansSC-Regular.woff2")) return new Response("wOF2");
+}
 
 // 播放器测试中设置媒体时间和时长，模拟浏览器播放状态。
 function setMediaTime(video: HTMLVideoElement, currentTime: number, duration = 600) {
@@ -31,6 +62,9 @@ class MemoryStorage implements Storage {
 
 // 播放用例开始时安装内存存储、媒体替身及可推进时钟，隔离恢复进度场景。
 beforeEach(() => {
+  vi.clearAllMocks();
+  ssaRenderer.ready.mockResolvedValue(undefined);
+  ssaRenderer.worker = null;
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   vi.stubGlobal("localStorage", new MemoryStorage());
@@ -44,6 +78,90 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
+});
+
+// 验证 SSA 和 ASS 默认交给 JASSUB，关掉字幕释放渲染器，且播放器保持原生控制。
+it.each(["ssa", "ass"])("renders %s by default and releases the renderer when captions are hidden", async (extension) => {
+  window.history.replaceState(null, "", "/movies/movie-1/play");
+  const path = `/media/subtitle/ab/ab000000000000000000000000000001.${extension}`;
+  serve((url) => mockSubtitleFont(url) ?? (url.pathname === path ? new Response("[Script Info]\n; SSA") : json({ ...movie, subtitle_url: path })));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const view = render(<App />);
+  const video = await screen.findByTestId<HTMLVideoElement>("native-video");
+  expect(video.querySelector("track")).toBeNull();
+  await waitFor(() => expect(ssaRenderer.setVideo).toHaveBeenCalledWith(video));
+  expect(ssaRenderer.create).toHaveBeenCalledWith(expect.objectContaining({ subContent: "[Script Info]\n; SSA" }));
+  await user.click(screen.getByRole("button", { name: "隐藏字幕" }));
+  expect(ssaRenderer.destroy).toHaveBeenCalledTimes(1);
+  expect(video).toHaveAttribute("controls");
+  await user.click(screen.getByRole("button", { name: "显示字幕" }));
+  await waitFor(() => expect(ssaRenderer.setVideo).toHaveBeenCalledTimes(2));
+  // 不支持容器原生全屏时，网页全屏仍包含刚创建的字幕层。
+  await user.click(screen.getByRole("button", { name: "切换全屏" }));
+  expect(video.closest(".video-stage")).toHaveClass("ssa-viewport-fullscreen");
+  await user.keyboard("{Escape}");
+  expect(video.closest(".video-stage")).not.toHaveClass("ssa-viewport-fullscreen");
+  view.unmount();
+  expect(ssaRenderer.destroy).toHaveBeenCalledTimes(2);
+});
+
+// 验证读取 SSA 失败会显示字幕提示，视频仍能就绪并允许播放。
+it("keeps the video available when its SSA file cannot be fetched", async () => {
+  window.history.replaceState(null, "", "/movies/movie-1/play");
+  const path = "/media/subtitle/ab/ab000000000000000000000000000002.ssa";
+  serve((url) => url.pathname === path ? json({}, 404) : json({ ...movie, subtitle_url: path }));
+  render(<App />);
+  const video = await screen.findByTestId<HTMLVideoElement>("native-video");
+  expect(await screen.findByText("字幕加载失败，视频仍可播放。")).toBeVisible();
+  expect(ssaRenderer.create).not.toHaveBeenCalled();
+  fireEvent.canPlay(video);
+  expect(video).toHaveAttribute("controls");
+});
+
+// 验证尚未就绪的 Worker 出错后可立即释放，并向播放页报告字幕故障。
+it("terminates a failed SSA worker when readiness never settles", async () => {
+  ssaRenderer.ready.mockReturnValueOnce(new Promise(() => {}));
+  window.history.replaceState(null, "", "/movies/movie-1/play");
+  const path = "/media/subtitle/ab/ab000000000000000000000000000003.ssa";
+  serve((url) => mockSubtitleFont(url) ?? (url.pathname === path ? new Response("[Script Info]\n; SSA") : json({ ...movie, subtitle_url: path })));
+  render(<App />);
+  const video = await screen.findByTestId<HTMLVideoElement>("native-video");
+  await waitFor(() => expect(ssaRenderer.worker).not.toBeNull());
+  act(() => { ssaRenderer.worker?.dispatchEvent(new Event("error")); });
+  expect(await screen.findByText("字幕加载失败，视频仍可播放。")).toBeVisible();
+  expect(ssaRenderer.terminate).toHaveBeenCalledTimes(1);
+  expect(video).toHaveAttribute("controls");
+});
+
+// 验证静态文件回退到站点 HTML 时，提示字体不可用并保持视频独立播放。
+it("handles an SSA font request that returns the website HTML", async () => {
+  window.history.replaceState(null, "", "/movies/movie-1/play");
+  const path = "/media/subtitle/ab/ab000000000000000000000000000004.ssa";
+  serve((url) => {
+    if (mockSubtitleFont(url)) return new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } });
+    return url.pathname === path ? new Response("[Script Info]\n; SSA") : json({ ...movie, subtitle_url: path });
+  });
+  render(<App />);
+  expect(await screen.findByText("字幕加载失败，视频仍可播放。")).toBeVisible();
+  expect(ssaRenderer.create).not.toHaveBeenCalled();
+});
+
+// 验证从 SSA 单集切到 WebVTT 单集时销毁旧画布，并恢复新单集的原生字幕轨。
+it("removes the SSA renderer when switching to an episode with a native track", async () => {
+  window.history.replaceState(null, "", "/series/series-1/play/ep-1");
+  const path = "/media/subtitle/ab/ab000000000000000000000000000001.ssa";
+  serve((url) => mockSubtitleFont(url) ?? (url.pathname === path ? new Response("[Script Info]\n; SSA") : json({
+    ...series, seasons: [{ id: "season-1", number: 1, episodes: [
+      { id: "ep-1", number: 1, name: "启程", duration_seconds: 10, video_url: "/media/ep-1", subtitle_url: path },
+      { id: "ep-2", number: 2, name: "灯塔", duration_seconds: 10, video_url: "/media/ep-2", subtitle_url: "/media/subtitle/next.vtt" },
+    ] }],
+  })));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  render(<App />);
+  await waitFor(() => expect(ssaRenderer.setVideo).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole("button", { name: /^下一集/ }));
+  expect(ssaRenderer.destroy).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId("native-video").querySelector("track")).toHaveAttribute("src", "/media/subtitle/next.vtt");
 });
 
 // 验证：从电影详情进入播放并保留返回导航和公开媒体地址。
@@ -61,9 +179,50 @@ it("opens movie playback from details, preserves back navigation, and uses the p
   expect(back).toHaveTextContent(/^返回电影详情$/);
   expect(screen.getByRole("heading", { level: 1, name: movie.name }).closest(".page-heading")).toContainElement(back);
   expect(screen.getByTestId("native-video")).toHaveAttribute("src", "/media/video-1");
+  expect(screen.getByTestId("native-video").querySelector("track")).toBeNull();
   expect(screen.queryByText(/字幕|转码/)).not.toBeInTheDocument();
   await user.click(back);
   expect(window.location.pathname).toBe("/movies/movie-1");
+});
+
+// 验证默认轨使用后台提供的字幕，应对轨道加载出错时维持视频正常播放。
+it("renders one default native track and keeps subtitle failure separate from video playback", async () => {
+  window.history.replaceState(null, "", "/movies/movie-1/play");
+  serve(() => json({ ...movie, subtitle_url: "/media/subtitle/movie.vtt" }));
+  render(<App />);
+  const video = await screen.findByTestId<HTMLVideoElement>("native-video");
+  const tracks = video.querySelectorAll("track");
+  expect(tracks).toHaveLength(1);
+  const [track] = Array.from(tracks);
+  expect(track).toHaveAttribute("kind", "subtitles");
+  expect(track).toHaveAttribute("default");
+  expect(track).toHaveAttribute("src", "/media/subtitle/movie.vtt");
+  fireEvent.canPlay(video);
+  fireEvent.error(track);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(video).toHaveAttribute("controls");
+  expect(video).toHaveAttribute("src", "/media/video-1");
+});
+
+// 验证切集以目标单集自己的字幕为准，无字幕的下一集不会复用旧轨道。
+it("switches to each episode's native track and clears it when the next episode has no subtitle", async () => {
+  window.history.replaceState(null, "", "/series/series-1/play/ep-1");
+  serve(() => json({ ...series, seasons: [
+    { id: "season-1", number: 1, episodes: [
+      { id: "ep-1", number: 1, name: "启程", duration_seconds: 2100, video_url: "/media/ep-1", subtitle_url: "/media/subtitle/ep-1.vtt" },
+      { id: "ep-2", number: 2, name: "灯塔", duration_seconds: 2400, video_url: "/media/ep-2", subtitle_url: "/media/subtitle/ep-2.vtt" },
+      { id: "ep-3", number: 3, name: "归途", duration_seconds: 1800, video_url: "/media/ep-3", subtitle_url: null },
+    ] },
+  ] }));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  render(<App />);
+  const first = await screen.findByTestId<HTMLVideoElement>("native-video");
+  expect(first.querySelector("track")).toHaveAttribute("src", "/media/subtitle/ep-1.vtt");
+  await user.click(screen.getByRole("button", { name: /^下一集/ }));
+  const second = screen.getByTestId<HTMLVideoElement>("native-video");
+  expect(second.querySelector("track")).toHaveAttribute("src", "/media/subtitle/ep-2.vtt");
+  await user.click(screen.getByRole("button", { name: /^下一集/ }));
+  expect(screen.getByTestId("native-video").querySelector("track")).toBeNull();
 });
 
 // 验证：提供继续或从头选择，仅在元数据就绪后安全恢复位置。
@@ -298,7 +457,7 @@ it("seeks to signed-in history progress and waits for manual playback", async ()
   const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   // 会话与详情分别由现有 API 路径返回。
   vi.stubGlobal("fetch", (input: string) => Promise.resolve(input.endsWith("/api/viewer/session")
-    ? json({ viewer_id: "viewer", username: "Summer", csrf_token: "csrf" }) : json(movie)));
+    ? json({ viewer_id: "viewer", username: "Summer", csrf_token: "csrf" }) : json({ ...movie, subtitle_url: "/media/subtitle/movie.vtt" })));
   render(<App />);
   const video = await screen.findByTestId<HTMLVideoElement>("native-video");
   setMediaTime(video, 0, 200);
@@ -306,6 +465,7 @@ it("seeks to signed-in history progress and waits for manual playback", async ()
   expect(video.currentTime).toBe(25);
   fireEvent.loadedMetadata(video);
   expect(play).not.toHaveBeenCalled();
+  expect(video.querySelector("track")).toHaveAttribute("default");
   expect(video.controls).toBe(true);
   expect(screen.queryByRole("button", { name: "继续播放" })).toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });

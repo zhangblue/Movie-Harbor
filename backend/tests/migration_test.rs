@@ -153,7 +153,8 @@ async fn private_viewer_schema_enforces_uniqueness_checks_and_session_cascade() 
 #[tokio::test]
 async fn viewer_progress_schema_is_reversible_and_enforces_targets() {
     let db = isolated_database().await;
-    migration::Migrator::up(&db, None).await.unwrap();
+    // 固定在观看进度迁移版本，确保回退验证始终针对该迁移。
+    migration::Migrator::up(&db, Some(10)).await.unwrap();
     sql(&db, "INSERT INTO viewer_user (id, username, normalized_username, password_hash) VALUES ('30000000-0000-0000-0000-000000000010', 'Viewer', 'viewer', 'hash'); INSERT INTO movie (id, name) VALUES ('10000000-0000-0000-0000-000000000010', 'Movie'); INSERT INTO series (id, name) VALUES ('20000000-0000-0000-0000-000000000010', 'Series'); INSERT INTO season (id, series_id, number) VALUES ('21000000-0000-0000-0000-000000000010', '20000000-0000-0000-0000-000000000010', 1); INSERT INTO episode (id, season_id, number, name) VALUES ('22000000-0000-0000-0000-000000000010', '21000000-0000-0000-0000-000000000010', 1, 'Episode')").await;
     sql(&db, "INSERT INTO viewer_playback_progress (id, viewer_user_id, movie_id, position_seconds, duration_seconds, client_updated_at) VALUES ('40000000-0000-0000-0000-000000000010', '30000000-0000-0000-0000-000000000010', '10000000-0000-0000-0000-000000000010', 15, 120, CURRENT_TIMESTAMP); INSERT INTO viewer_playback_progress (id, viewer_user_id, episode_id, position_seconds, duration_seconds, completed, client_updated_at) VALUES ('40000000-0000-0000-0000-000000000011', '30000000-0000-0000-0000-000000000010', '22000000-0000-0000-0000-000000000010', 120, 120, true, CURRENT_TIMESTAMP); INSERT INTO viewer_series_cursor (viewer_user_id, series_id, episode_id, client_updated_at) VALUES ('30000000-0000-0000-0000-000000000010', '20000000-0000-0000-0000-000000000010', '22000000-0000-0000-0000-000000000010', CURRENT_TIMESTAMP); INSERT INTO viewer_playback_removal (id, viewer_user_id, series_id, removed_at) VALUES ('50000000-0000-0000-0000-000000000010', '30000000-0000-0000-0000-000000000010', '20000000-0000-0000-0000-000000000010', CURRENT_TIMESTAMP)").await;
 
@@ -739,5 +740,105 @@ async fn entities_load_catalog_hierarchy_genres_media_and_sessions() {
             .id,
         admin.id
     );
+    db.rollback().await.unwrap();
+}
+
+/// 验证旧库升级保留视频和状态、字幕独占，以及字幕清空后的安全回退。
+#[tokio::test]
+async fn webvtt_subtitles_upgrade_preserves_existing_content_and_guards_downgrade() {
+    let db = isolated_database().await;
+    migration::Migrator::up(&db, Some(10)).await.unwrap();
+    sql(&db, r#"
+        INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+        VALUES ('10000000-0000-0000-0000-000000000021', 'movie-video', 'movie.mp4', 'video/mp4', 32, 'video'),
+               ('10000000-0000-0000-0000-000000000022', 'episode-video', 'episode.mp4', 'video/mp4', 32, 'video');
+        INSERT INTO movie (id, name, status, video_asset_id)
+        VALUES ('20000000-0000-0000-0000-000000000021', 'Movie', 'published', '10000000-0000-0000-0000-000000000021');
+        INSERT INTO series (id, name) VALUES ('30000000-0000-0000-0000-000000000021', 'Series');
+        INSERT INTO season (id, series_id, number)
+        VALUES ('40000000-0000-0000-0000-000000000021', '30000000-0000-0000-0000-000000000021', 1);
+        INSERT INTO episode (id, season_id, number, name, status, video_asset_id)
+        VALUES ('50000000-0000-0000-0000-000000000021', '40000000-0000-0000-0000-000000000021', 1, 'Episode', 'archived', '10000000-0000-0000-0000-000000000022');
+    "#).await;
+    migration::Migrator::up(&db, Some(1)).await.unwrap();
+    for (table, status, video_id) in [
+        ("movie", "published", "10000000-0000-0000-0000-000000000021"),
+        (
+            "episode",
+            "archived",
+            "10000000-0000-0000-0000-000000000022",
+        ),
+    ] {
+        let row = db
+            .query_one(Statement::from_string(
+                DbBackend::Postgres,
+                format!("SELECT status, video_asset_id, subtitle_asset_id FROM {table}"),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.try_get::<String>("", "status").unwrap(), status);
+        assert_eq!(
+            row.try_get::<Uuid>("", "video_asset_id").unwrap(),
+            Uuid::parse_str(video_id).unwrap()
+        );
+        assert_eq!(
+            row.try_get::<Option<Uuid>>("", "subtitle_asset_id")
+                .unwrap(),
+            None
+        );
+    }
+    sql(&db, r#"
+        INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+        VALUES ('10000000-0000-0000-0000-000000000023', 'subtitle/10/10000000000000000000000000000023.vtt', 'movie.vtt', 'text/vtt', 32, 'subtitle');
+        UPDATE movie SET subtitle_asset_id = '10000000-0000-0000-0000-000000000023';
+    "#).await;
+    let row = db.query_one(Statement::from_string(DbBackend::Postgres,
+        "SELECT owner_kind, slot FROM media_asset_ownership WHERE asset_id = '10000000-0000-0000-0000-000000000023'"
+    )).await.unwrap().unwrap();
+    assert_eq!(row.try_get::<String>("", "owner_kind").unwrap(), "movie");
+    assert_eq!(row.try_get::<String>("", "slot").unwrap(), "subtitle");
+    rejects(
+        &db,
+        "UPDATE episode SET subtitle_asset_id = '10000000-0000-0000-0000-000000000023'",
+        "23505",
+    )
+    .await;
+    rejects(
+        &db,
+        "UPDATE movie SET subtitle_asset_id = video_asset_id",
+        "23505",
+    )
+    .await;
+    // 即使字幕解绑但仍保留资产记录，也不得丢弃回退所需的用途信息。
+    sql(&db, "UPDATE movie SET subtitle_asset_id = NULL").await;
+    let savepoint = db.begin().await.unwrap();
+    let result = migration::Migrator::down(&savepoint, Some(1)).await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("subtitle media assets")
+    );
+    savepoint.rollback().await.unwrap();
+
+    sql(&db, "DELETE FROM media_asset WHERE purpose = 'subtitle'").await;
+    migration::Migrator::down(&db, Some(1)).await.unwrap();
+    rejects(&db, "SELECT subtitle_asset_id FROM movie", "42703").await;
+    rejects(
+        &db,
+        "UPDATE episode SET video_asset_id = '10000000-0000-0000-0000-000000000021'",
+        "23505",
+    )
+    .await;
+    let row = db
+        .query_one(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT count(*) AS count FROM media_asset_ownership WHERE slot = 'video'",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<i64>("", "count").unwrap(), 2);
     db.rollback().await.unwrap();
 }

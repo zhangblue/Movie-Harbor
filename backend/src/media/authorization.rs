@@ -5,7 +5,7 @@ use crate::{
 };
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::IntoResponse,
 };
 use sea_orm::{
@@ -23,17 +23,19 @@ enum MediaAssetOwnership {
     Slot,
 }
 
-/// 从查询结果读取发布和私密标记，供代理访问判定。
+/// 从查询结果读取访问条件和下载文件名，供代理判定与附件响应使用。
 #[derive(FromQueryResult)]
 struct OwnerAccess {
     published: bool,
     is_private: bool,
+    original_name: String,
 }
 
 /// 为所有归属分支构造相同的资产键、用途和槽位条件。
 fn asset_ownership(key: &str, purpose: &str) -> SelectStatement {
     Query::select()
         .from(media_asset::Entity)
+        .column((media_asset::Entity, media_asset::Column::OriginalName))
         .join(
             JoinType::InnerJoin,
             MediaAssetOwnership::Table,
@@ -98,6 +100,10 @@ fn owner_query(key: &str, purpose: &str) -> SelectStatement {
                     .add(slot_condition(
                         "video",
                         (movie::Entity, movie::Column::VideoAssetId),
+                    ))
+                    .add(slot_condition(
+                        "subtitle",
+                        (movie::Entity, movie::Column::SubtitleAssetId),
                     )),
             ),
         );
@@ -128,10 +134,17 @@ fn owner_query(key: &str, purpose: &str) -> SelectStatement {
         .join(
             JoinType::InnerJoin,
             episode::Entity,
-            owner_condition("episode", (episode::Entity, episode::Column::Id)).add(slot_condition(
-                "video",
-                (episode::Entity, episode::Column::VideoAssetId),
-            )),
+            owner_condition("episode", (episode::Entity, episode::Column::Id)).add(
+                Condition::any()
+                    .add(slot_condition(
+                        "video",
+                        (episode::Entity, episode::Column::VideoAssetId),
+                    ))
+                    .add(slot_condition(
+                        "subtitle",
+                        (episode::Entity, episode::Column::SubtitleAssetId),
+                    )),
+            ),
         )
         .join(
             JoinType::InnerJoin,
@@ -158,19 +171,20 @@ pub(super) async fn authorize(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     // 授权查询异常也按拒绝处理，避免数据库或请求头错误暴露媒体存在性。
-    let allowed = is_allowed(&state, &headers).await.unwrap_or(false);
-    (
-        if allowed {
-            StatusCode::NO_CONTENT
-        } else {
-            StatusCode::NOT_FOUND
-        },
-        [(header::CACHE_CONTROL, "private, no-store")],
-    )
+    let (status, mut response_headers) = authorized_headers(&state, &headers)
+        .await
+        .map_or((StatusCode::NOT_FOUND, HeaderMap::new()), |headers| {
+            (StatusCode::NO_CONTENT, headers)
+        });
+    response_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    (status, response_headers)
 }
 
 /// 在媒体授权请求中验证可信代理、归属、发布状态及访问会话。
-async fn is_allowed(state: &AuthState, headers: &HeaderMap) -> Option<bool> {
+async fn authorized_headers(state: &AuthState, headers: &HeaderMap) -> Option<HeaderMap> {
     let token = single_header(headers, "x-movie-harbor-proxy-token")?;
     if !state.trust_proxy_headers
         || !auth::csrf::matches(token, state.trusted_proxy_secret_digest.as_deref()?)
@@ -183,9 +197,18 @@ async fn is_allowed(state: &AuthState, headers: &HeaderMap) -> Option<bool> {
         return None;
     }
     let path = uri.split_once('?').map_or(uri, |(path, _)| path);
-    let key = path.strip_prefix("/media/")?;
+    let path = path.strip_prefix("/media/")?;
+    let download = path.strip_prefix("download/");
+    let key = download.unwrap_or(path);
     let (purpose, _) = key.split_once('/')?;
     super::path::controlled_media_url(key, purpose)?;
+    // 下载只接受视频和字幕，并在读取资产元数据前验证独立管理员会话。
+    let admin = auth::session::authenticate(&state.db, headers)
+        .await
+        .is_ok();
+    if download.is_some() && (!admin || !matches!(purpose, "video" | "subtitle")) {
+        return None;
+    }
     let statement = state
         .db
         .get_database_backend()
@@ -199,26 +222,54 @@ async fn is_allowed(state: &AuthState, headers: &HeaderMap) -> Option<bool> {
         return None;
     }
     let owner = &rows[0];
-    // 先检查管理员会话；有效管理员可预览各状态的媒体。
-    if auth::session::authenticate(&state.db, headers)
-        .await
-        .is_ok()
+    // 普通用户会话只扩展已发布私密媒体的在线播放权限。
+    if !admin
+        && (!owner.published
+            || (owner.is_private
+                && viewer_auth::session::authenticate_optional(&state.db, headers)
+                    .await
+                    .ok()?
+                    .is_none()))
     {
-        return Some(true);
+        return None;
     }
-    if !owner.published {
-        return Some(false);
+    let mut response_headers = HeaderMap::new();
+    if download.is_some() {
+        let (_, fallback) = key.rsplit_once('/')?;
+        response_headers.insert(
+            header::CONTENT_DISPOSITION,
+            attachment_disposition(&owner.original_name, fallback)?,
+        );
     }
-    if !owner.is_private {
-        return Some(true);
+    Some(response_headers)
+}
+
+/// 下载授权成功后生成附件文件名。受控键提供安全的 ASCII 回退值。
+fn attachment_disposition(original_name: &str, fallback: &str) -> Option<HeaderValue> {
+    let name: String = original_name
+        .chars()
+        .filter(|character| !character.is_control())
+        .map(|character| match character {
+            '/' | '\\' => '_',
+            safe => safe,
+        })
+        .collect();
+    let name = name.trim();
+    let name = if matches!(name, "" | "." | "..") {
+        fallback
+    } else {
+        name
+    };
+    let mut disposition = format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''");
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+            disposition.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            write!(disposition, "%{byte:02X}").ok()?;
+        }
     }
-    // 仅已发布的私密媒体需要普通用户会话；未登录或认证失败不得放行。
-    Some(
-        viewer_auth::session::authenticate_optional(&state.db, headers)
-            .await
-            .ok()?
-            .is_some(),
-    )
+    HeaderValue::from_str(&disposition).ok()
 }
 
 /// 在检查代理请求头时只接受单个有效字符串值，歧义时拒绝。

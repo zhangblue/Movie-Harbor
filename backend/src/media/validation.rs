@@ -17,11 +17,15 @@ use std::{
     path::{Component, Path},
 };
 
+/// 字幕写入与 Multipart 路由独立共用的文件字节上限。
+pub(crate) const MAX_SUBTITLE_BYTES: u64 = 5 * 1024 * 1024;
+
 /// 上传入口指定的媒体用途，用于选择允许格式、存储目录和数据库用途值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {
     Poster,
     Video,
+    Subtitle,
 }
 
 impl MediaKind {
@@ -30,6 +34,7 @@ impl MediaKind {
         match self {
             Self::Poster => "poster",
             Self::Video => "video",
+            Self::Subtitle => "subtitle",
         }
     }
 
@@ -111,7 +116,7 @@ pub(crate) fn validate_metadata(
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
-        .ok_or(MediaError::UnsupportedType)?;
+        .ok_or_else(|| unsupported_type(kind))?;
     let expected = match (kind, extension.as_str()) {
         (MediaKind::Poster, "jpg" | "jpeg") => ExpectedFormat {
             extension: "jpg",
@@ -133,14 +138,44 @@ pub(crate) fn validate_metadata(
             extension: "webm",
             mime_type: "video/webm",
         },
-        _ => return Err(MediaError::UnsupportedType),
+        (MediaKind::Subtitle, "vtt") => ExpectedFormat {
+            extension: "vtt",
+            mime_type: "text/vtt",
+        },
+        (MediaKind::Subtitle, "ssa") => ExpectedFormat {
+            extension: "ssa",
+            mime_type: "text/x-ssa",
+        },
+        (MediaKind::Subtitle, "ass") => ExpectedFormat {
+            extension: "ass",
+            mime_type: "text/x-ass",
+        },
+        _ => return Err(unsupported_type(kind)),
     };
-    if declared_mime != expected.mime_type
+    // 浏览器可能把字幕声明为通用文件或纯文本；字幕始终由内容校验确认，登记时保存规范类型。
+    let declared_mime = if kind == MediaKind::Subtitle {
+        declared_mime
+            .split_once(';')
+            .map_or(declared_mime, |(mime, _)| mime.trim_end())
+    } else {
+        declared_mime
+    };
+    let generic_subtitle = kind == MediaKind::Subtitle
+        && matches!(declared_mime, "application/octet-stream" | "text/plain");
+    if (declared_mime != expected.mime_type && !generic_subtitle)
         || (kind == MediaKind::Video && !policy.allowed_video_mime_types.contains(declared_mime))
     {
-        return Err(MediaError::UnsupportedType);
+        return Err(unsupported_type(kind));
     }
     Ok(expected)
+}
+
+/// 元数据不支持时按用途选择错误，使字幕请求能展示具体的格式要求。
+fn unsupported_type(kind: MediaKind) -> MediaError {
+    match kind {
+        MediaKind::Subtitle => MediaError::SubtitleFormatUnsupported,
+        _ => MediaError::UnsupportedType,
+    }
 }
 
 /// 临时文件写入完成后按预期格式检查实际字节，空文件或解析失败会阻止正式提升。
@@ -149,10 +184,25 @@ pub(crate) fn validate_content(
     file: &mut File,
     byte_size: u64,
 ) -> Result<(), MediaError> {
+    file.seek(SeekFrom::Start(0))?;
+    // 字幕先执行共用的编码检查，再按扩展名对应的规范格式校验结构。
+    match format.mime_type {
+        "text/vtt" => return validate_subtitle(file, byte_size, validate_webvtt),
+        "text/x-ssa" => {
+            return validate_subtitle(file, byte_size, |text| {
+                validate_styled_subtitle(text, ScriptVersion::Ssa)
+            });
+        }
+        "text/x-ass" => {
+            return validate_subtitle(file, byte_size, |text| {
+                validate_styled_subtitle(text, ScriptVersion::Ass)
+            });
+        }
+        _ => {}
+    }
     if byte_size == 0 {
         return Err(MediaError::Empty);
     }
-    file.seek(SeekFrom::Start(0))?;
     // 结构解析以 false/None 拒绝无效输入，统一映射为内容不匹配；图片还须通过受限解码复核。
     let matches = match format.mime_type {
         "image/jpeg" => validate_jpeg(file, byte_size) && decode_image(file, ImageFormat::Jpeg),
@@ -163,6 +213,285 @@ pub(crate) fn validate_content(
         _ => false,
     };
     matches.then_some(()).ok_or(MediaError::ContentMismatch)
+}
+
+/// 在正式提升前读取受限大小的字幕，核对 UTF-8 后检查对应格式，原始字节保留在文件中。
+fn validate_subtitle(
+    file: &mut File,
+    byte_size: u64,
+    validate_format: fn(&str) -> bool,
+) -> Result<(), MediaError> {
+    if byte_size > MAX_SUBTITLE_BYTES {
+        return Err(MediaError::InvalidSubtitleContent);
+    }
+    let mut text = String::new();
+    if !file
+        .take(byte_size + 1)
+        .read_to_string(&mut text)
+        .is_ok_and(|read| read as u64 == byte_size)
+        || text.contains('\0')
+        || !validate_format(&text)
+    {
+        return Err(MediaError::InvalidSubtitleContent);
+    }
+    Ok(())
+}
+
+/// 分析字幕内容时跳过可选 BOM，并逐行返回原文字节对应的切片。
+fn subtitle_lines(text: &str) -> impl Iterator<Item = &str> {
+    // CRLF、LF 和 CR 都是标准行结尾，按行切片避免为统一换行而再复制文件。
+    let mut remaining = text.strip_prefix('\u{feff}').unwrap_or(text);
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            return None;
+        }
+        if let Some((line, tail)) = remaining.split_once(['\r', '\n']) {
+            let cr = remaining.as_bytes()[line.len()] == b'\r';
+            remaining = if cr {
+                tail.strip_prefix('\n').unwrap_or(tail)
+            } else {
+                tail
+            };
+            Some(line)
+        } else {
+            Some(std::mem::take(&mut remaining))
+        }
+    })
+}
+
+/// 在字幕编码校验后检查 WebVTT 文件头、提示块和提示时间。
+fn validate_webvtt(text: &str) -> bool {
+    let mut lines = subtitle_lines(text);
+    let Some(header_suffix) = lines.next().and_then(|line| line.strip_prefix("WEBVTT")) else {
+        return false;
+    };
+    if !(header_suffix.is_empty() || header_suffix.starts_with([' ', '\t']))
+        || header_suffix.contains("-->")
+        || lines.next() != Some("")
+    {
+        return false;
+    }
+
+    let mut cue_seen = false;
+    while let Some(first) = lines.by_ref().find(|line| !line.is_empty()) {
+        // 按空行分块，排除注释、样式和区域中的伪时间提示；提示可有独立标识符。
+        let mut body = lines.by_ref().take_while(|line| !line.is_empty());
+        let note = first
+            .strip_prefix("NOTE")
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t']));
+        let definition = matches!(first.trim_end_matches([' ', '\t']), "STYLE" | "REGION");
+        if !note && !definition {
+            let timing = if first.contains("-->") {
+                Some(first)
+            } else {
+                body.next()
+            };
+            if !timing.is_some_and(valid_webvtt_cue_timing) {
+                return false;
+            }
+            cue_seen = true;
+        }
+        // 继续读取到块结束，避免把后续字幕正文误判为下一条时间提示。
+        for _ in body {}
+    }
+    cue_seen
+}
+
+/// 在字幕块校验时按 WebVTT 分隔符提取起止时间，并检查结束时间晚于开始。
+fn valid_webvtt_cue_timing(line: &str) -> bool {
+    let mut tokens = line.split([' ', '\t']).filter(|token| !token.is_empty());
+    let (Some(start), Some("-->"), Some(end)) = (tokens.next(), tokens.next(), tokens.next())
+    else {
+        return false;
+    };
+    matches!(
+        (webvtt_timestamp_millis(start), webvtt_timestamp_millis(end)),
+        (Some(start), Some(end)) if start < end
+    )
+}
+
+/// 在时间提示校验中解析分钟或小时形式，并拒绝位数、取值或算术溢出错误。
+fn webvtt_timestamp_millis(timestamp: &str) -> Option<u64> {
+    let (clock, fraction) = timestamp.split_once('.')?;
+    let mut parts = clock.rsplit(':');
+    let seconds = parts.next()?;
+    let minutes = parts.next()?;
+    let digits = |value: &str, length| {
+        value.len() == length && value.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if !digits(fraction, 3) || !digits(seconds, 2) || !digits(minutes, 2) {
+        return None;
+    }
+    let seconds: u64 = seconds.parse().ok()?;
+    let minutes: u64 = minutes.parse().ok()?;
+    if seconds > 59 || minutes > 59 {
+        return None;
+    }
+    let hours: u64 = match parts.next() {
+        Some(value) if value.len() >= 2 && digits(value, value.len()) => value.parse().ok()?,
+        Some(_) => return None,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    let fraction: u64 = fraction.parse().ok()?;
+    hours
+        .checked_mul(3_600_000)?
+        .checked_add(minutes * 60_000 + seconds * 1000 + fraction)
+}
+
+/// 由上传扩展名决定脚本版本，用于校验脚本声明和对应的样式段。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptVersion {
+    Ssa,
+    Ass,
+}
+
+/// SSA 和 ASS 的事件布局由 Events 段决定，供随后的对话行定位时间和正文。
+struct SubtitleEventFormat {
+    field_count: usize,
+    start: usize,
+    end: usize,
+}
+
+impl SubtitleEventFormat {
+    /// Events 未声明字段布局时，两种格式的起止时间均位于第二和第三列。
+    const DEFAULT: Self = Self {
+        field_count: 10,
+        start: 1,
+        end: 2,
+    };
+
+    /// 读取 Events 中的 Format 时定位唯一的起止时间字段，并确认正文是最后一列。
+    fn from_header(header: &str, version: ScriptVersion) -> Option<Self> {
+        let (columns, text) = header.rsplit_once(',')?;
+        if !text.trim().eq_ignore_ascii_case("Text") {
+            return None;
+        }
+        let mut start = None;
+        let mut end = None;
+        let mut field_count = 1;
+        for (index, column) in columns.split(',').map(str::trim).enumerate() {
+            field_count += 1;
+            if column.eq_ignore_ascii_case("Start") {
+                if start.replace(index).is_some() {
+                    return None;
+                }
+            } else if column.eq_ignore_ascii_case("End") {
+                if end.replace(index).is_some() {
+                    return None;
+                }
+            } else if column.is_empty()
+                || column.eq_ignore_ascii_case("Text")
+                || (version == ScriptVersion::Ssa && column.eq_ignore_ascii_case("Layer"))
+            {
+                // 拒绝重复正文、空列，以及 SSA 中只适用于 ASS 的 Layer 列。
+                return None;
+            }
+        }
+        Some(Self {
+            field_count,
+            start: start?,
+            end: end?,
+        })
+    }
+
+    /// 校验对话的列数和时间范围，将最后一列中的逗号保留在正文内。
+    fn valid_dialogue(&self, dialogue: &str) -> bool {
+        let mut start = None;
+        let mut end = None;
+        let mut field_count = 0;
+        for (index, field) in dialogue.splitn(self.field_count, ',').enumerate() {
+            field_count += 1;
+            if index == self.start {
+                start = subtitle_timestamp_centis(field.trim());
+            } else if index == self.end {
+                end = subtitle_timestamp_centis(field.trim());
+            }
+        }
+        field_count == self.field_count
+            && matches!((start, end), (Some(start), Some(end)) if start < end)
+    }
+}
+
+/// 在编码校验后核对 SSA v4 或 ASS v4+ 的版本标记及有效对话。
+fn validate_styled_subtitle(text: &str, version: ScriptVersion) -> bool {
+    let (script_type, style_section, other_style_section) = match version {
+        ScriptVersion::Ssa => ("v4.00", "[V4 Styles]", "[V4+ Styles]"),
+        ScriptVersion::Ass => ("v4.00+", "[V4+ Styles]", "[V4 Styles]"),
+    };
+    let mut lines = subtitle_lines(text).map(|line| line.trim_matches([' ', '\t']));
+    let Some(header) = lines.find(|line| !line.is_empty()) else {
+        return false;
+    };
+    if !header.eq_ignore_ascii_case("[Script Info]") {
+        return false;
+    }
+    let mut section = header;
+    let mut version_seen = false;
+    let mut dialogue_seen = false;
+    let mut format = SubtitleEventFormat::DEFAULT;
+    for line in lines {
+        if line.starts_with('[')
+            && let Some(end) = line.find(']')
+        {
+            // 渲染器按段名前缀识别样式，段名后的文字不会改变版本判断。
+            section = &line[..=end];
+            if section.eq_ignore_ascii_case(style_section) {
+                version_seen = true;
+            } else if section.eq_ignore_ascii_case(other_style_section)
+                || section.eq_ignore_ascii_case("[V4++ Styles]")
+            {
+                return false;
+            }
+        } else if section.eq_ignore_ascii_case("[Script Info]") {
+            if let Some((key, version)) = line.split_once(':')
+                && key.trim_end().eq_ignore_ascii_case("ScriptType")
+            {
+                let version = version.trim();
+                if !version.eq_ignore_ascii_case(script_type) {
+                    return false;
+                }
+                // libass 识别精确版本声明时允许省略显式样式段。
+                version_seen |= key == "ScriptType" && version == script_type;
+            }
+        } else if section.eq_ignore_ascii_case("[Events]") {
+            if let Some(header) = line.strip_prefix("Format:") {
+                let Some(parsed) = SubtitleEventFormat::from_header(header, version) else {
+                    return false;
+                };
+                format = parsed;
+            } else if let Some(dialogue) = line.strip_prefix("Dialogue:") {
+                if !format.valid_dialogue(dialogue) {
+                    return false;
+                }
+                dialogue_seen = true;
+            }
+        }
+    }
+    // 扩展名对应的版本必须可识别，并至少包含一条有效对话。
+    version_seen && dialogue_seen
+}
+
+/// 在对话校验时将 H:MM:SS.cc 转成百分之一秒，并拒绝非十进制或越界字段。
+fn subtitle_timestamp_centis(timestamp: &str) -> Option<i64> {
+    let (hours, tail) = timestamp.split_once(':')?;
+    let (minutes, tail) = tail.split_once(':')?;
+    let (seconds, fraction) = tail.split_once('.')?;
+    if !hours.bytes().all(|byte| byte.is_ascii_digit())
+        || [minutes, seconds, fraction]
+            .iter()
+            .any(|part| part.len() != 2 || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let hours = i64::from(hours.parse::<i32>().ok()?);
+    let minutes: i64 = minutes.parse().ok()?;
+    let seconds: i64 = seconds.parse().ok()?;
+    let fraction: i64 = fraction.parse().ok()?;
+    (minutes < 60 && seconds < 60)
+        .then_some(hours * 360_000 + minutes * 6_000 + seconds * 100 + fraction)
 }
 
 // 尺寸、递归深度和图片分配上限分别约束恶意输入带来的内存与解析开销。
@@ -1461,7 +1790,22 @@ fn is_high_avc_profile(profile: u8) -> bool {
 /// 配置解析器的回归测试模块，运行单元测试时覆盖兼容输入、畸形边界与 panic 防护。
 #[cfg(test)]
 mod tests {
-    use super::{validate_avcc, validate_hvcc};
+    use super::{ScriptVersion, validate_avcc, validate_hvcc, validate_styled_subtitle};
+
+    /// 显式声明 SSA v4 类型的最小脚本使用渲染器默认样式，缺少两种类型标记则拒绝。
+    #[test]
+    fn accepts_ssa_v4_with_default_styles() {
+        let text = "[Script Info]\nScriptType: v4.00\n[Events]\nDialogue: Marked=0,0:00:00.00,0:00:01.00,Default,,0,0,0,,你好\n";
+        assert!(validate_styled_subtitle(text, ScriptVersion::Ssa));
+        assert!(!validate_styled_subtitle(
+            &text.replace("ScriptType: v4.00\n", ""),
+            ScriptVersion::Ssa
+        ));
+        assert!(!validate_styled_subtitle(
+            &text.replace("v4.00", "v4.00+"),
+            ScriptVersion::Ssa
+        ));
+    }
 
     /// HEVC 配置测试准备输入时构造仅含所需头字段与指定类型 NAL 头的最小夹具。
     fn minimal_hvcc(length_size_minus_one: u8, parameter_set_types: &[u8]) -> Vec<u8> {

@@ -59,8 +59,9 @@ pub fn route_allowed(method: &Method, path: &str) -> bool {
                 episode,
                 "publish" | "archive" | "draft",
             ] => uuid(series) && uuid(season) && uuid(episode),
+            // 字幕仅通过电影和单集上传路由接受 MCP 凭据，移除和下载仍使用管理员授权。
             ["media", "movies" | "series", id, "poster"]
-            | ["media", "movies" | "episodes", id, "video"] => uuid(id),
+            | ["media", "movies" | "episodes", id, "video" | "subtitle"] => uuid(id),
             _ => false,
         },
         // 访问范围只在电影和整剧级别修改，其他 PUT 路径继续拒绝。

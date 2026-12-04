@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, normalizeError, type CaughtValue, apiErrorCode, createMovie, deleteMovie, getMovie, getMovieDeleteImpact, listGenres, transitionMovie, updateMovie, uploadMedia, type ApiUploadProgress, type DeleteImpactResponse, type GenreResponse, type MovieResponse } from "@movie-harbor/api-client";
+import { ApiError, normalizeError, type CaughtValue, apiErrorCode, createMovie, deleteMovie, deleteSubtitle, getMovie, getMovieDeleteImpact, listGenres, transitionMovie, updateMovie, uploadMedia, uploadSubtitle, type ApiUploadProgress, type DeleteImpactResponse, type GenreResponse, type MovieResponse } from "@movie-harbor/api-client";
 import { Button, Dialog, Field } from "@movie-harbor/ui";
 import { useMounted } from "../app/useMounted";
 import { recoverForbiddenWrite } from "../auth/recoverForbiddenWrite";
 import { classifyEditorWriteError, mergeGenreChoices } from "../content/editorSupport";
 import { PrivacySelector } from "../content/PrivacySelector";
 import { PosterPicker } from "./PosterPicker";
+import { SubtitlePicker, subtitleSelectionError, subtitleUploadMessage } from "./SubtitlePicker";
 import { VideoPicker } from "./VideoPicker";
 import { PublishErrors } from "./PublishErrors";
 
@@ -26,6 +27,8 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
   const [genres, setGenres] = useState<GenreResponse[]>([]);
   const [poster, setPoster] = useState<File | null>(null);
   const [video, setVideo] = useState<File | null>(null);
+  const [subtitle, setSubtitle] = useState<File | null>(null);
+  const [subtitleError, setSubtitleError] = useState("");
   const [videoUploadProgress, setVideoUploadProgress] = useState<ApiUploadProgress | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -40,6 +43,7 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
   const operation = useRef(false);
   const mounted = useMounted();
   const id = movie?.id ?? movieId;
+  const selectionError = subtitleSelectionError(subtitle);
 
   // 接收服务端最新详情并同步界面，在加载或成功写入后调用。
   function accept(value: MovieResponse) { setMovie(value); setFields(fieldsOf(value)); }
@@ -51,7 +55,7 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
   useEffect(() => {
     let ignore = false;
     setLoading(true); setError(""); setInvalid([]); setNotice(""); setWarning(""); setDeleting(null);
-    setPoster(null); setVideo(null); setVideoUploadProgress(null);
+    setPoster(null); setVideo(null); setVideoUploadProgress(null); setSubtitle(null); setSubtitleError("");
     // 检查异步请求的会话失效状态，在并行加载详情时调用。
     const watch = <T,>(promise: Promise<T>) => promise.catch((cause: CaughtValue) => {
       const error = normalizeError(cause);
@@ -98,17 +102,37 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
     try { await action(); } catch (cause) { const error = normalizeError(cause as CaughtValue); await fail(error); }
     finally { operation.current = false; if (mounted.current) setBusy(false); }
   }
-  // 写入后重新读取电影权威版本，读取失败时保持写入锁定。
-  async function refreshAfterWrite() {
-    if (!id || !mounted.current) return;
+  // 写入后重新读取电影权威版本，读取失败或版本不符时保持锁定。
+  async function refreshAfterWrite(expectedVersion?: number, resetFields = true): Promise<MovieResponse | null> {
+    if (!id || !mounted.current) return null;
     // 后续读取失败时保持锁定，避免继续使用写入前的旧版本。
     setConflict(true);
     const fresh = await getMovie(id);
-    if (mounted.current) { accept(fresh); setConflict(false); }
+    if (!mounted.current) return null;
+    if (expectedVersion !== undefined && fresh.version !== expectedVersion) {
+      throw new ApiError(409, "Conflict", "Content changed after upload", undefined);
+    }
+    // 独立移除字幕时保留尚未提交的文本；整份表单保存则采用服务端值。
+    if (resetFields) accept(fresh); else setMovie(fresh);
+    setConflict(false);
+    return fresh;
   }
-  // 依次保存电影字段和待替换媒体，保存或发布草稿时调用。
+  // 字幕写入结果可能已变更时，复核媒体并阻止继续按旧版本提交。
+  async function reconcileMediaWrite(error: Error, clearPending: () => void, resetFields: boolean) {
+    const code = error instanceof ApiError ? apiErrorCode(error) : undefined;
+    if (code === "media_replace_outcome_unknown") setConflict(true);
+    if (code !== "media_replace_finalization_failed") return false;
+    try { await refreshAfterWrite(undefined, resetFields); } catch { if (mounted.current) setConflict(true); }
+    if (mounted.current) {
+      clearPending();
+      setWarning("媒体已更新，但媒体存储收尾未完成。系统将在服务下次启动时继续恢复，请稍后刷新确认。");
+    }
+    return true;
+  }
+  // 保存电影字段及依次替换海报、视频和字幕，在保存或发布草稿时调用。
   async function saveDraft(): Promise<MovieResponse | null> {
     if (!movie || movie.status !== "draft") return null;
+    setSubtitleError("");
     let saved = await updateMovie(movie.id, {
       version: movie.version, name: fields.name, synopsis: fields.synopsis,
       year: fields.year === "" ? null : Number(fields.year),
@@ -116,47 +140,63 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
     });
     if (!mounted.current) return null;
     accept(saved);
-    // 字段先保存，海报和视频依次使用上一步返回的版本；任一失败即停止后续操作。
-    for (const [slot, file] of [["poster", poster], ["video", video]] as const) {
+    // 草稿仍可保存视频和字段，只有通过本地校验的字幕才进入上传队列。
+    const pendingSubtitle = selectionError ? null : subtitle;
+    // 每个媒体使用上一步返回的版本；清除已保存文件，后续失败只重试剩余操作。
+    for (const [slot, file, clearFile] of [["poster", poster, setPoster], ["video", video, setVideo], ["subtitle", pendingSubtitle, setSubtitle]] as const) {
       if (!file) continue;
       let uploaded;
       try {
-        uploaded = await uploadMedia(
-          { kind: "movies", id: saved.id, slot },
-          file,
-          saved.version,
+        uploaded = slot === "subtitle"
+          ? await uploadSubtitle({ kind: "movies", id: saved.id }, file, saved.version)
           // 仅视频上传上报进度；组件卸载后的事件由回调忽略。
-          slot === "video" ? updateVideoUploadProgress : undefined,
-        );
+          : await uploadMedia({ kind: "movies", id: saved.id, slot }, file, saved.version, slot === "video" ? updateVideoUploadProgress : undefined);
       } catch (cause) {
+        if (!mounted.current) return null;
         const error = normalizeError(cause as CaughtValue);
-        if (!(error instanceof ApiError) || apiErrorCode(error) !== "media_replace_finalization_failed") throw error;
-        try { await refreshAfterWrite(); } catch { setConflict(true); }
-        if (mounted.current) {
-          if (slot === "poster") setPoster(null); else setVideo(null);
-          setWarning("媒体已更新，但媒体存储收尾未完成。系统将在服务下次启动时继续恢复，请稍后刷新确认。");
+        if (await reconcileMediaWrite(error, () => clearFile(null), true)) return null;
+        if (mounted.current && slot === "subtitle" && !(error instanceof ApiError && apiErrorCode(error) === "media_replace_outcome_unknown")) {
+          const message = subtitleUploadMessage(error, Boolean(video));
+          if (message) {
+            setSubtitleError(message);
+            return null;
+          }
         }
-        return null;
+        throw error;
       } finally {
         if (slot === "video" && mounted.current) setVideoUploadProgress(null);
       }
       if (!mounted.current) return null;
-      // 上传已原子关联文件；再次发送关联请求会错误地重复操作。
-      setMovie({ ...saved, version: uploaded.version });
-      setConflict(true);
-      saved = await getMovie(saved.id);
-      if (!mounted.current) return null;
-      // 若上传后发生并发写入，停止剩余媒体和发布，要求用户刷新最新版本。
-      if (saved.version !== uploaded.version) {
-        throw new ApiError(409, "Conflict", "Content changed after upload", undefined);
-      }
-      accept(saved); setConflict(false);
-      if (slot === "poster") setPoster(null); else setVideo(null);
+      // 确认已关联媒体及版本后才继续其余上传或发布；刷新失败时保持锁定。
+      const fresh = await refreshAfterWrite(uploaded.version);
+      if (!fresh) return null;
+      saved = fresh;
+      clearFile(null);
     }
     return saved;
   }
+  // 草稿移除已保存字幕后核对返回版本，保留尚未保存的表单字段。
+  async function removeSubtitle() {
+    if (movie?.status !== "draft" || !movie.subtitle) return;
+    await run(async () => {
+      setSubtitleError("");
+      let removed;
+      try {
+        removed = await deleteSubtitle({ kind: "movies", id: movie.id }, movie.version);
+      } catch (cause) {
+        if (!mounted.current) return;
+        const error = normalizeError(cause as CaughtValue);
+        if (await reconcileMediaWrite(error, () => setSubtitle(null), false)) return;
+        throw error;
+      }
+      const fresh = await refreshAfterWrite(removed.version, false);
+      if (fresh && mounted.current) setNotice("字幕已移除。");
+    });
+  }
   // 先保存草稿并按需发布，表单提交时调用。
   async function save(publish: boolean) {
+    // 表单提交本身也检查发布意图，避免无效字幕仅靠按钮禁用来拦截。
+    if (publish && selectionError) return;
     await run(async () => {
       const saved = await saveDraft();
       if (!saved || !mounted.current) return;
@@ -209,8 +249,11 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
             setFields({ ...fields, genreIds: [...new Set([...retained, ...Array.from(e.target.selectedOptions).map((option) => option.value)])] });
           }}>{choices.filter((g) => g.enabled || fields.genreIds.includes(g.id)).map((g) => <option key={g.id} value={g.id} disabled={!g.enabled}>{g.name}{!g.enabled ? "（已停用）" : ""}</option>)}</select></Field>
           <VideoPicker current={movie.video} file={video} onSelect={setVideo} readOnly={readOnly} disabled={locked} progress={videoUploadProgress} />
+          <SubtitlePicker current={movie.subtitle ?? null} file={subtitle} readOnly={readOnly} disabled={locked} error={subtitleError} selectionError={selectionError}
+            onSelect={(selected) => { setSubtitle(selected); setSubtitleError(""); }}
+            onRemove={() => { void removeSubtitle(); }} />
           <div className="movie-form-actions">
-            {movie.status === "draft" && <><Button type="submit" disabled={locked}>保存草稿</Button><Button variant="primary" type="submit" value="publish" disabled={locked}>发布</Button></>}
+            {movie.status === "draft" && <><Button type="submit" disabled={locked}>保存草稿</Button><Button variant="primary" type="submit" value="publish" disabled={locked || !!selectionError}>发布</Button></>}
             {movie.status === "published" && <Button disabled={locked} onClick={() => { void transition("archive"); }}>归档</Button>}
             {movie.status === "archived" && <><Button disabled={locked} onClick={() => { void transition("publish"); }}>原样发布</Button><Button disabled={locked} onClick={() => { void transition("draft"); }}>转为草稿</Button></>}
             {movie.status !== "published" && <Button variant="danger" disabled={locked} onClick={() => { void prepareDelete(); }}>永久删除</Button>}

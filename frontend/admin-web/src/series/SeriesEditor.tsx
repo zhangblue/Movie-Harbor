@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, normalizeError, type CaughtValue, apiErrorCode, createSeries, createSeason, createEpisode, deleteSeries, deleteSeason, deleteEpisode, getEpisodeDeleteImpact, getSeasonDeleteImpact, getSeries, getSeriesDeleteImpact, listGenres, transitionSeries, transitionEpisode, updateSeries, updateSeason, updateEpisode, uploadMedia, type ApiUploadProgress, type ChildDeleteImpactResponse, type DeleteImpactResponse, type EpisodeEnvelope, type EpisodeResponse, type GenreResponse, type SeasonResponse, type SeriesResponse } from "@movie-harbor/api-client";
+import { ApiError, normalizeError, type CaughtValue, apiErrorCode, createSeries, createSeason, createEpisode, deleteSeries, deleteSeason, deleteEpisode, deleteSubtitle, getEpisodeDeleteImpact, getSeasonDeleteImpact, getSeries, getSeriesDeleteImpact, listGenres, transitionSeries, transitionEpisode, updateSeries, updateSeason, updateEpisode, uploadMedia, uploadSubtitle, type ChildDeleteImpactResponse, type DeleteImpactResponse, type EpisodeEnvelope, type EpisodeResponse, type GenreResponse, type MediaWriteVersion, type SeasonResponse, type SeriesResponse } from "@movie-harbor/api-client";
 import { Button, Dialog, Field } from "@movie-harbor/ui";
 import { useMounted } from "../app/useMounted";
 import { recoverForbiddenWrite } from "../auth/recoverForbiddenWrite";
 import { classifyEditorWriteError, mergeGenreChoices } from "../content/editorSupport";
 import { PrivacySelector } from "../content/PrivacySelector";
 import { PosterPicker } from "../movies/PosterPicker";
+import { subtitleUploadMessage } from "../movies/SubtitlePicker";
 import { SeasonCard } from "./SeasonCard";
 import { SeriesPublishErrors } from "./SeriesPublishErrors";
 import { canAct, canChangeSeason, knownStatus, permits, statusNames } from "./permissions";
-import type { EpisodeFields } from "./EpisodeRow";
+import type { EpisodeFields, EpisodeMedia } from "./EpisodeRow";
 
 // 保存编辑表单字段，在详情与表单之间转换时使用。
 type Fields = { name: string; year: string; synopsis: string; genreIds: string[] };
@@ -160,44 +161,87 @@ export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}
     }
     return saved;
   }
-  // 依次保存单集字段、视频并按需发布，在单集提交时调用。
-  async function saveEpisode(episode: EpisodeResponse, values: EpisodeFields, file: File | null, publish: boolean, onUploaded: () => void, onProgress: (progress: ApiUploadProgress) => void) {
+  // 单集媒体写入成功后重新读取父级与单集，两级版本均匹配才允许后续写入。
+  async function refreshEpisodeAfterMediaWrite(episode: EpisodeResponse, result: MediaWriteVersion): Promise<EpisodeEnvelope | null> {
+    setConflict(true);
+    if (result.series_version === undefined) throw new Error("Episode media response omitted the series version");
+    const fresh = await refresh(result.series_version);
+    if (!fresh) return null;
+    const updated = fresh.seasons.find((season) => season.id === episode.season_id)?.episodes.find((item) => item.id === episode.id);
+    if (!updated || updated.version !== result.version) throw new ApiError(409, "Conflict", "Episode changed after media write", undefined);
+    return { episode: updated, series_version: fresh.version };
+  }
+  // 单集媒体写入可能已提交时复核层级，避免重复执行或继续发布。
+  async function reconcileEpisodeMediaWrite(error: Error, clearPending?: () => void) {
+    const code = error instanceof ApiError ? apiErrorCode(error) : undefined;
+    if (code === "media_replace_outcome_unknown") setConflict(true);
+    if (code !== "media_replace_finalization_failed") return false;
+    try { await refresh(); } catch { if (mounted.current) setConflict(true); }
+    if (mounted.current) {
+      clearPending?.();
+      setWarning("媒体已更新，但媒体存储收尾未完成。系统将在服务下次启动时继续恢复，请稍后刷新确认。");
+    }
+    return true;
+  }
+  // 单集提交时保存文本，再依次上传待保存的视频和字幕，最后按需发布。
+  async function saveEpisode(episode: EpisodeResponse, values: EpisodeFields, media: EpisodeMedia, publish: boolean) {
     return run(async () => {
       const parent = current.current;
       if (!parent || !knownStatus(parent.status) || !canAct(episode, "edit")) return;
-      // 单集字段先保存，再以上一步版本上传视频；失败时跳过发布并保留可重试输入。
+      // 字段保存结果提供两级版本，之后每个媒体以上一步服务端版本提交。
       let saved = await updateEpisode(parent.id, episode.season_id, episode.id, { ...values, version: episode.version });
       if (!mounted.current) return;
       acceptEpisode(saved);
-      if (file) {
+      for (const [slot, file, clearFile] of [["video", media.video, media.onVideoUploaded], ["subtitle", media.subtitle, media.onSubtitleUploaded]] as const) {
+        if (!file) continue;
         let uploaded;
         try {
-          // 进度只回传给当前单集，避免其他单集的草稿被上传过程覆盖。
-          uploaded = await uploadMedia({ kind: "episodes", id: episode.id, slot: "video" }, file, saved.episode.version, onProgress);
+          uploaded = slot === "subtitle"
+            ? await uploadSubtitle({ kind: "episodes", id: episode.id, seriesVersion: saved.series_version }, file, saved.episode.version)
+            // 视频进度只回传当前单集；字幕独立提交并校验两级版本。
+            : await uploadMedia({ kind: "episodes", id: episode.id, slot }, file, saved.episode.version, media.onVideoProgress);
         } catch (cause) {
+          if (!mounted.current) return;
           const error = normalizeError(cause as CaughtValue);
-          if (!(error instanceof ApiError) || apiErrorCode(error) !== "media_replace_finalization_failed") throw error;
-          try { await refresh(); } catch { setConflict(true); }
-          if (mounted.current) {
-            onUploaded();
-            setWarning("媒体已更新，但媒体存储收尾未完成。系统将在服务下次启动时继续恢复，请稍后刷新确认。");
+          if (await reconcileEpisodeMediaWrite(error, clearFile)) return;
+          if (slot === "subtitle" && !(error instanceof ApiError && apiErrorCode(error) === "media_replace_outcome_unknown")) {
+            const message = subtitleUploadMessage(error, Boolean(media.video));
+            if (message) {
+              media.onSubtitleError(message);
+              return;
+            }
           }
-          return;
+          throw error;
         }
         if (!mounted.current) return;
-        // 单集和父级版本都必须与原子上传结果一致，否则停止后续发布。
-        setConflict(true);
-        if (uploaded.series_version === undefined) throw new Error("Upload response omitted the series version");
-        const fresh = await refresh(uploaded.series_version);
+        // 刷新成功即清除当前文件，若下一步字幕失败，重试时只需上传字幕。
+        const fresh = await refreshEpisodeAfterMediaWrite(episode, uploaded);
         if (!fresh) return;
-        const updated = fresh.seasons.flatMap((s) => s.episodes).find((e) => e.id === episode.id);
-        if (!updated || updated.version !== uploaded.version) throw new ApiError(409, "Conflict", "Episode changed after upload", undefined);
-        saved = { episode: updated, series_version: fresh.version };
-        onUploaded();
+        saved = fresh;
+        clearFile();
       }
       if (publish && mounted.current && canAct(saved.episode, "publish")) {
         await transitionEpisode(parent.id, episode.season_id, episode.id, "publish", saved.episode.version); await refresh();
       } else if (mounted.current) setNotice("单集草稿已保存。");
+    });
+  }
+  // 草稿单集移除字幕时校验两级版本并刷新层级，准确更新后续写入的版本。
+  async function removeEpisodeSubtitle(episode: EpisodeResponse) {
+    await run(async () => {
+      const parent = current.current;
+      if (!parent || !knownStatus(parent.status) || !canAct(episode, "edit") || !episode.subtitle) return;
+      let removed;
+      try {
+        removed = await deleteSubtitle({ kind: "episodes", id: episode.id, seriesVersion: parent.version }, episode.version);
+      } catch (cause) {
+        if (!mounted.current) return;
+        const error = normalizeError(cause as CaughtValue);
+        if (await reconcileEpisodeMediaWrite(error)) return;
+        throw error;
+      }
+      if (!mounted.current) return;
+      const fresh = await refreshEpisodeAfterMediaWrite(episode, removed);
+      if (fresh && mounted.current) setNotice("字幕已移除。");
     });
   }
   // 获取最新删除影响并准备确认，管理员请求删除时调用。
@@ -278,7 +322,7 @@ export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}
             if (next.has(season.id)) next.delete(season.id); else next.add(season.id);
             return next;
           })}
-            actions={{ save: saveEpisode, /* 单集状态按钮触发时先检查权限，再按单集版本转换并刷新整剧层级。 */ transition: (episode, action) => { if (canAct(episode, action)) void run(async () => { await transitionEpisode(series.id, season.id, episode.id, action, episode.version); await refresh(); }); }, /* 单集删除入口先读取最新影响，确认后才允许实际删除。 */ remove: (episode) => { void prepareDelete(season.id, episode.id); } }}
+            actions={{ save: saveEpisode, /* 单集状态按钮触发时先检查权限，再按单集版本转换并刷新整剧层级。 */ transition: (episode, action) => { if (canAct(episode, action)) void run(async () => { await transitionEpisode(series.id, season.id, episode.id, action, episode.version); await refresh(); }); }, /* 单集删除入口先读取最新影响，确认后才允许实际删除。 */ remove: (episode) => { void prepareDelete(season.id, episode.id); }, removeSubtitle: (episode) => { void removeEpisodeSubtitle(episode); } }}
             create={(number, name) => run(async () => { /* 提交新单集时重新检查父级与季权限，按父版本创建并接收最新层级。 */ if (!knownStatus(series.status) || !permits(series, "add_episode") || !permits(season, "add_episode")) return; const saved = await createEpisode(series.id, season.id, { version: series.version, number, name }); if (mounted.current) { accept(saved); setNotice("单集草稿已保存。"); } })}
             update={(number) => { /* 保存季号前检查是否可编辑，写入成功后采用返回的整剧版本。 */ if (canChangeSeason(series, season, "edit")) void run(async () => { const saved = await updateSeason(series.id, season.id, number, series.version); if (mounted.current) accept(saved); }); }}
             remove={() => { void prepareDelete(season.id); }} />)}

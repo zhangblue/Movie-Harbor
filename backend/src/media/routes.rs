@@ -1,5 +1,8 @@
 use super::{
-    AttachmentTarget, LocalMediaStorage, MediaError, UploadCapacityRequirement, UploadPolicy,
+    AttachmentTarget, LocalMediaStorage, MediaError, MediaKind, UploadCapacityRequirement,
+    UploadPolicy,
+    upload::{SwitchOutcome, remove_subtitle_attachment},
+    validation::MAX_SUBTITLE_BYTES,
 };
 use crate::{
     auth::{self, AuthState},
@@ -41,6 +44,13 @@ struct MediaAssetResponse {
 /// 媒体上传查询参数，供路由读取目标内容的预期版本。
 struct VersionQuery {
     version: i64,
+}
+
+/// 单集字幕写入要求同时提供单集和父剧版本。
+#[derive(Deserialize)]
+struct EpisodeSubtitleVersionQuery {
+    version: i64,
+    series_version: i64,
 }
 
 impl MediaAssetResponse {
@@ -90,6 +100,23 @@ pub fn router(
         .route("/api/admin/media/series/{id}/poster", post(series_poster))
         .route("/api/admin/media/episodes/{id}/video", post(episode_video))
         .route_layer(DefaultBodyLimit::max(body_limit))
+        // 字幕与视频配置独立，限制整个表单，同时由存储层按文件字节数精确校验。
+        .route(
+            "/api/admin/media/movies/{id}/subtitle",
+            post(movie_subtitle)
+                .delete(delete_movie_subtitle)
+                .layer(DefaultBodyLimit::max(
+                    MAX_SUBTITLE_BYTES as usize + MULTIPART_OVERHEAD_BYTES,
+                )),
+        )
+        .route(
+            "/api/admin/media/episodes/{id}/subtitle",
+            post(episode_subtitle)
+                .delete(delete_episode_subtitle)
+                .layer(DefaultBodyLimit::max(
+                    MAX_SUBTITLE_BYTES as usize + MULTIPART_OVERHEAD_BYTES,
+                )),
+        )
         .route_layer(middleware::from_fn_with_state(
             auth_state,
             auth::routes::require_session,
@@ -194,6 +221,75 @@ async fn episode_video(
     .await
 }
 
+/// 上传电影字幕时将表单交给电影草稿的版本化附件流程。
+async fn movie_subtitle(
+    State(state): State<MediaState>,
+    Path(id): Path<String>,
+    Query(version): Query<VersionQuery>,
+    multipart: Multipart,
+) -> Result<Json<MediaAssetResponse>, MediaError> {
+    let target = AttachmentTarget::MovieSubtitle {
+        id: parse_uuid(id, MediaError::TargetNotFound)?,
+        version: version.version,
+    };
+    upload(state, target, None, multipart).await
+}
+
+/// 移除电影字幕时清空草稿槽位，并返回同步清理后的电影版本。
+async fn delete_movie_subtitle(
+    State(state): State<MediaState>,
+    Path(id): Path<String>,
+    Query(version): Query<VersionQuery>,
+) -> Result<Json<SwitchOutcome>, MediaError> {
+    let target = AttachmentTarget::MovieSubtitle {
+        id: parse_uuid(id, MediaError::TargetNotFound)?,
+        version: version.version,
+    };
+    Ok(Json(
+        remove_subtitle_attachment(&state.db, &state.storage, target).await?,
+    ))
+}
+
+/// 上传单集字幕时在父子版本一致后将文件绑定到单集草稿。
+async fn episode_subtitle(
+    State(state): State<MediaState>,
+    Path(id): Path<String>,
+    Query(version): Query<EpisodeSubtitleVersionQuery>,
+    multipart: Multipart,
+) -> Result<Json<MediaAssetResponse>, MediaError> {
+    upload(
+        state,
+        episode_subtitle_target(id, version)?,
+        None,
+        multipart,
+    )
+    .await
+}
+
+/// 移除单集字幕时锁定原层级，清理完成后返回父子新版本。
+async fn delete_episode_subtitle(
+    State(state): State<MediaState>,
+    Path(id): Path<String>,
+    Query(version): Query<EpisodeSubtitleVersionQuery>,
+) -> Result<Json<SwitchOutcome>, MediaError> {
+    let target = episode_subtitle_target(id, version)?;
+    Ok(Json(
+        remove_subtitle_attachment(&state.db, &state.storage, target).await?,
+    ))
+}
+
+/// 在单集字幕写入路由中将必需的版本和受控单集标识传给媒体事务。
+fn episode_subtitle_target(
+    id: String,
+    version: EpisodeSubtitleVersionQuery,
+) -> Result<AttachmentTarget, MediaError> {
+    Ok(AttachmentTarget::EpisodeSubtitle {
+        id: parse_uuid(id, MediaError::TargetNotFound)?,
+        version: version.version,
+        series_version: version.series_version,
+    })
+}
+
 /// 视频请求先解析声明并限定原始流，容量不足时仍在任何帧读取之前返回。
 async fn upload_video(
     state: MediaState,
@@ -226,7 +322,7 @@ async fn upload(
         Some((capacity, _)) => Some(state.storage.begin_upload(Some(capacity)).await?),
         None => None,
     };
-    // 视频已取得本地锁；在首帧前拒绝过期的父子版本，随后释放数据库锁供其他内容事务使用。
+    // 在读取首个字段前拒绝过期的单集父子版本，随后释放数据库锁供其他内容事务使用。
     super::upload::preflight_episode(&state.db, target).await?;
     // 仅接收一个名为 file 的字段；文件名限制为 255 字节，声明 MIME 由上传策略进一步校验。
     let field = multipart
@@ -249,9 +345,10 @@ async fn upload(
     }
     let declared_mime = field
         .content_type()
+        .or((target.kind() == MediaKind::Subtitle).then_some("application/octet-stream"))
         .ok_or(MediaError::UnsupportedType)?
         .to_owned();
-    // 海报在解析元数据后取得锁，视频继续持有复核容量时取得的同一把锁。
+    // 海报和字幕解析元数据后取得锁，视频继续持有复核容量时取得的同一把锁。
     let session = match video_session {
         Some(session) => session,
         None => state.storage.begin_upload(None).await?,

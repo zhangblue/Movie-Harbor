@@ -5,7 +5,7 @@ import type {
   ChildDeleteImpactResponse, DeleteImpactResponse, DeleteResultResponse, MediaAssetResponse, MovieResponse, ReorderGenre, SeriesResponse, SessionResponse,
   UpdateEpisodeRequest, UpdateMovieRequest, UpdateSeriesRequest,
   ChangeViewerUserPasswordRequest, CreateMovieRequest, CreateSeriesRequest, CreateViewerUserRequest,
-  PrivacyRequest, ViewerUserListQuery, ViewerUserPage, ViewerUserSummary,
+  MediaWriteVersion, PrivacyRequest, ViewerUserListQuery, ViewerUserPage, ViewerUserSummary,
 } from "./types";
 
 // 管理电影和剧集列表共用的状态及名称筛选条件。
@@ -266,4 +266,32 @@ export async function uploadMedia(
     ? await apiUpload<MediaAssetResponse>(path, { method: "POST", query: { version }, headers, body: form, onProgress })
     : await apiRequest<MediaAssetResponse>(path, { method: "POST", query: { version }, headers, body: form });
   return requiredResponse(response);
+}
+
+// 电影或单集的字幕写入目标；单集写入需要同时校验所属剧集版本。
+type SubtitleTarget =
+  | { kind: "movies"; id: string }
+  | { kind: "episodes"; id: string; seriesVersion: number };
+
+// 上传和移除字幕前生成统一路径及并发版本参数。
+function subtitleRequest(target: SubtitleTarget, version: number) {
+  return {
+    path: apiPath("admin", "media", target.kind, target.id, "subtitle"),
+    query: { version, series_version: target.kind === "episodes" ? target.seriesVersion : undefined },
+  };
+}
+
+// 保存草稿字幕时发送独立的 Multipart 文件，供后续步骤采用返回版本。
+export async function uploadSubtitle(target: SubtitleTarget, file: File, version: number): Promise<MediaAssetResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  const { path, query } = subtitleRequest(target, version);
+  // 复用管理请求的会话与 CSRF；服务端校验并关联字幕后才返回成功。
+  return requiredResponse(await apiRequest<MediaAssetResponse>(path, { method: "POST", query, body: form }));
+}
+
+// 草稿移除已保存字幕时提交最新版本，成功后交还更新后的版本。
+export async function deleteSubtitle(target: SubtitleTarget, version: number): Promise<MediaWriteVersion> {
+  const { path, query } = subtitleRequest(target, version);
+  return requiredResponse(await apiRequest<MediaWriteVersion>(path, { method: "DELETE", query }));
 }

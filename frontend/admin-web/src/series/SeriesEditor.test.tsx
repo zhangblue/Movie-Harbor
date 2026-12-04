@@ -33,7 +33,7 @@ const base = "/api/admin/series/series-1";
 const episodePath = `${base}/seasons/s1/episodes/e1`;
 // 构造可覆盖字段的单集数据，在剧集测试准备层级时调用。
 function episode(overrides: Partial<EpisodeResponse> = {}): EpisodeResponse {
-  return { id: "e1", season_id: "s1", number: 1, name: "来信", duration_seconds: 2700, status: "draft", version: 2, video: null, published_at: null, archived_at: null, created_at: "2026-09-01", updated_at: "2026-09-01", ...overrides };
+  return { id: "e1", season_id: "s1", number: 1, name: "来信", duration_seconds: 2700, status: "draft", version: 2, video: null, subtitle: null, published_at: null, archived_at: null, created_at: "2026-09-01", updated_at: "2026-09-01", ...overrides };
 }
 // 构造带季和单集的剧集详情，在编辑器测试准备数据时调用。
 function detail(overrides: Partial<SeriesResponse> = {}) { return series({ status: "draft", seasons: [{ id: "s1", number: 1, episodes: [episode()] }], ...overrides }); }
@@ -57,12 +57,22 @@ function fixture(initial = detail(), intercept?: (r: Request) => Response | Prom
     if (url.endsWith("/delete-impact") && url.includes("/episodes/")) { const ep = current.seasons.flatMap((s) => s.episodes).find((value) => url.includes(`/${value.id}/`))!; return json({ display_name: ep.name, version: ep.version, season_count: 0, episode_count: 1, media_count: ep.video ? 1 : 0 }); }
     if (url.endsWith("/delete-impact") && url.includes("/seasons/")) { const season = current.seasons.find((value) => url.includes(`/${value.id}/`))!; return json({ display_name: `第 ${season.number} 季`, version: current.version, season_count: 1, episode_count: season.episodes.length, media_count: season.episodes.filter((ep) => ep.video).length }); }
     if (url.startsWith("/api/admin/media/")) {
+      // 单集移除字幕会同时更新父级与单集版本，便于验证后续操作的并发校验。
+      if (r.method === "DELETE" && url.includes("/subtitle?")) {
+        const id = url.split("/")[5];
+        const ep = current.seasons.flatMap((s) => s.episodes).find((e) => e.id === id)!;
+        current = { ...current, version: current.version + 1 };
+        ep.subtitle = null;
+        ep.version++;
+        return json({ version: ep.version, series_version: current.version });
+      }
       const file = requestFormData(r).get("file") as File;
       const media = { id: "asset", url: "/media/new", local_path: "/media/new", original_name: file.name, mime_type: file.type, byte_size: file.size };
       current = { ...current, version: current.version + 1 };
       if (url.includes("/series/")) { current.poster = media; return json({ ...media, version: current.version }); }
       const id = url.split("/")[5]; const ep = current.seasons.flatMap((s) => s.episodes).find((e) => e.id === id)!;
-      ep.video = media; ep.version++; return json({ ...media, version: ep.version, series_version: current.version });
+      const slot = url.includes("/subtitle?") ? "subtitle" : "video";
+      ep[slot] = media; ep.version++; return json({ ...media, version: ep.version, series_version: current.version });
     }
     if (url === base && r.method === "PATCH") {
       const body = requestJson<{ name: string; synopsis: string; year: number | null; genre_ids: string[]; version: number }>(r);
@@ -111,6 +121,83 @@ afterEach(() => { cleanup(); clearCsrfToken(); vi.unstubAllGlobals(); });
 function editor(id: string | null = "series-1") { return render(<SeriesEditor seriesId={id} onBack={() => {}} onExpired={() => {}} />); }
 // 展开第一季，在需要操作单集的测试开始时调用。
 async function expandFirst(user: ReturnType<typeof userEvent.setup>) { await user.click(await screen.findByRole("button", { name: "展开第 1 季" })); }
+
+// 验证空白或超限字幕会阻止发布单集，重新选择有效文件后才先保存字幕再发布。
+it.each([0, 5 * 1024 * 1024 + 1])("blocks episode publish for an invalid %s-byte subtitle selection", async (size) => {
+  const video = { id: "video", url: "/media/video/ab/ab000000000000000000000000000002.webm", local_path: "/media/video", original_name: "episode.webm", mime_type: "video/webm", byte_size: 6 };
+  const requests = fixture(detail({ seasons: [{ id: "s1", number: 1, episodes: [episode({ video })] }] }));
+  const user = userEvent.setup();
+  editor();
+  await expandFirst(user);
+  const file = screen.getByLabelText("字幕文件");
+  await user.upload(file, new File([new Uint8Array(size)], "invalid.vtt", { type: "text/vtt" }));
+  expect(screen.getByRole("alert")).toBeInTheDocument();
+  const publish = screen.getByRole<HTMLButtonElement>("button", { name: "发布单集" });
+  await act(async () => { fireEvent(publish.form!, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: publish })); });
+  expect(requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  expect(publish).toBeDisabled();
+
+  await user.upload(file, new File(["WEBVTT"], "episode.vtt", { type: "text/vtt" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await user.click(publish);
+  await screen.findByRole("button", { name: "归档单集" });
+  expect(screen.getByText("已保存字幕：episode.vtt")).toBeInTheDocument();
+  expect(requests.filter((r) => r.method !== "GET").map((r) => r.url)).toEqual([
+    episodePath,
+    "/api/admin/media/episodes/e1/subtitle?version=3&series_version=4",
+    `${episodePath}/publish`,
+  ]);
+});
+
+// 验证已发布剧集中的草稿单集使用最新父级和单集版本重试字幕，保留已保存视频。
+it.each([
+  ["episode.vtt", "text/vtt", "WEBVTT"],
+  ["episode.ssa", "text/x-ssa", "[Script Info]"],
+  ["episode.ass", "text/x-ass", "[Script Info]"],
+])("retries %s without reuploading video for a draft episode in a published series", async (name, mimeType, contents) => {
+  let rejected = true;
+  const requests = fixture(detail({ status: "published" }), (r) => r.url.includes("/subtitle?") && rejected
+    ? json({ error: "invalid subtitle", code: "media_content_mismatch" }, 422) : undefined);
+  const user = userEvent.setup();
+  editor();
+  await expandFirst(user);
+  await user.upload(screen.getByLabelText("视频文件"), new File(["video"], "episode.mp4", { type: "video/mp4" }));
+  await user.upload(screen.getByLabelText("字幕文件"), new File([contents], name, { type: mimeType }));
+  await user.click(screen.getByRole("button", { name: "保存单集草稿" }));
+  expect(await screen.findByRole("link", { name: "已保存视频：episode.mp4" })).toBeInTheDocument();
+  expect(await screen.findByText(/视频已保存，字幕可单独重试/)).toBeInTheDocument();
+  expect(screen.getByText(`待上传：${name}（${contents.length} 字节）`)).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(/\.vtt.*\.ssa/);
+  rejected = false;
+  await user.click(screen.getByRole("button", { name: "保存单集草稿" }));
+  await screen.findByText(`已保存字幕：${name}`);
+  await user.click(screen.getByRole("button", { name: "移除字幕" }));
+  await screen.findByText("尚未上传字幕");
+  expect(requests.filter((r) => r.url.includes("/api/admin/media/")).map((r) => [r.method, r.url])).toEqual([
+    ["POST", "/api/admin/media/episodes/e1/video?version=3"],
+    ["POST", "/api/admin/media/episodes/e1/subtitle?version=4&series_version=5"],
+    ["POST", "/api/admin/media/episodes/e1/subtitle?version=5&series_version=6"],
+    ["DELETE", "/api/admin/media/episodes/e1/subtitle?version=6&series_version=7"],
+  ]);
+});
+
+// 验证已发布单集显示视频和字幕下载，无字幕写入控件。
+it("offers admin downloads for a published episode without subtitle write controls", async () => {
+  const videoUrl = "/media/video/ab/ab000000000000000000000000000002.webm";
+  const subtitleUrl = "/media/subtitle/0c/0c000000000000000000000000000002.vtt";
+  fixture(detail({ status: "published", seasons: [{ id: "s1", number: 1, episodes: [episode({
+    status: "published",
+    video: { id: "video", url: videoUrl, local_path: videoUrl, original_name: "单集.webm", mime_type: "video/webm", byte_size: 6 },
+    subtitle: { id: "subtitle", url: subtitleUrl, local_path: subtitleUrl, original_name: "单集字幕.vtt", mime_type: "text/vtt", byte_size: 8 },
+  })] }] }));
+  const user = userEvent.setup();
+  editor();
+  await expandFirst(user);
+  expect(screen.getByRole("link", { name: "下载视频" })).toHaveAttribute("href", "/media/download/video/ab/ab000000000000000000000000000002.webm");
+  expect(screen.getByRole("link", { name: "下载字幕" })).toHaveAttribute("href", "/media/download/subtitle/0c/0c000000000000000000000000000002.vtt");
+  expect(screen.queryByLabelText("字幕文件")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "移除字幕" })).not.toBeInTheDocument();
+});
 
 // 防止忽略初始访问范围或为子项增加独立的隐私控制。
 // 验证创建整剧时保存访问范围且季不单独保存范围。

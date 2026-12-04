@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -83,10 +83,14 @@ async function registeredTools(client: any, dependencies: any) {
 // 验证上传及替换工具分别注册，并具有严格的写操作标注。
 test('upload and replace tools register independently with strict write annotations', async t => {
   const f = await fixture(t); const c = fakeClient([]); const tools = await registeredTools(c.client, f);
-  assert.deepEqual([...tools.registrations.keys()], ['upload_movie_video','replace_movie_video','upload_episode_video','replace_episode_video']);
+  assert.deepEqual([...tools.registrations.keys()], [
+    'upload_movie_video', 'replace_movie_video', 'upload_episode_video', 'replace_episode_video',
+    'upload_movie_subtitle', 'upload_episode_subtitle',
+  ]);
   for (const [name, { schema }] of tools.registrations) {
     assert.ok(schema.inputSchema); assert.ok(schema.outputSchema);
-    assert.deepEqual(schema.annotations, { readOnlyHint: false, destructiveHint: name.startsWith('replace_'), idempotentHint: false });
+    assert.deepEqual(schema.annotations, { readOnlyHint: false,
+      destructiveHint: name.startsWith('replace_') || name.endsWith('_subtitle'), idempotentHint: false });
   }
   await assert.rejects(tools.call('replace_movie_video', { movie_id:movieId,version:3,path:f.path,confirmed:false }));
   assert.equal(c.calls.length, 0);
@@ -424,5 +428,219 @@ test('video preflight exposes safe error codes over the MCP protocol', async t =
         await server.close();
       }
     });
+  }
+});
+
+// 为字幕场景准备对应格式的本地文件及两种已确认的上传目标。
+async function subtitleFixture(t: TestContext, extension: 'vtt' | 'SSA' | 'ASS' = 'vtt') {
+  const f = await fixture(t);
+  const name = `中文字幕.${extension}`;
+  const path = join(f.allowed, name);
+  const ssa = extension !== 'vtt'
+    ? '[Script Info]\r\nScriptType: v4.00\r\n\r\n[Events]\r\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: Marked=0,0:00:00.00,0:00:01.00,Default,,0,0,0,,字幕\r\n'
+    : 'WEBVTT\n\n00:00.000 --> 00:01.000\n字幕\n';
+  const source = extension === 'ASS' ? ssa.replace('v4.00', 'v4.00+')
+    .replace('Format: Marked', 'Format: Layer').replace('Dialogue: Marked=0', 'Dialogue: 0') : ssa;
+  await writeFile(path, source);
+  const movieArgs = { movie_id: movieId, version: 3, path, confirmed: true };
+  const episodeArgs = { series_id: seriesId, season_id: seasonId, episode_id: episodeId,
+    version: 4, series_version: 8, path, confirmed: true };
+  const response = { id: mediaId, original_name: name, mime_type: extension === 'vtt' ? 'text/vtt' : `text/x-${extension.toLowerCase()}`,
+    byte_size: Buffer.byteLength(source), version: 4, local_path: 'SECRET' };
+  // 如果字幕进入视频探测，调用立即失败，便于发现错误的处理链。
+  const probeMedia = async () => { throw new Error('字幕不得探测视频'); };
+  return { ...f, path, source, movieArgs, episodeArgs, response, probeMedia };
+}
+
+// 缺少确认、越界真路径或不受支持的扩展名不能触发任何管理请求。
+test('subtitle uploads require confirmation and resolve files within the allowed roots', async t => {
+  const f = await subtitleFixture(t);
+  const remote = fakeClient([]);
+  const tools = await registeredTools(remote.client, f);
+  const outside = join(f.directory, 'outside.vtt');
+  const alias = join(f.allowed, 'alias.vtt');
+  const srt = join(f.allowed, 'subtitle.srt');
+  await Promise.all([writeFile(outside, f.source), writeFile(srt, f.source)]);
+  await symlink(outside, alias);
+  for (const [name, args] of [
+    ['upload_movie_subtitle', f.movieArgs],
+    ['upload_episode_subtitle', f.episodeArgs],
+  ] as const) {
+    await t.test(name, async () => {
+      const { confirmed: _, ...unconfirmed } = args;
+      await assert.rejects(tools.call(name, unconfirmed), /confirmed/);
+      await assert.rejects(tools.call(name, { ...args, confirmed: false }), /confirmed/);
+      await assert.rejects(tools.call(name, { ...args, path: alias }), /允许目录/);
+      await assert.rejects(tools.call(name, { ...args, path: srt }), /\.vtt/i);
+      assert.deepEqual(remote.calls, []);
+    });
+  }
+});
+
+// SSA 和 WebVTT 共用草稿字幕的非空和大小条件，失效文件不应触发请求。
+test('subtitle tools reject empty and oversized SSA files before contacting the server', async t => {
+  const f = await subtitleFixture(t, 'SSA');
+  const remote = fakeClient([]);
+  const tools = await registeredTools(remote.client, f);
+  for (const [size, message] of [[0, /非空|不能为空/], [5 * 1024 * 1024 + 1, /5 MiB/]] as const) {
+    await writeFile(f.path, Buffer.alloc(size));
+    await assert.rejects(tools.call('upload_movie_subtitle', f.movieArgs), message);
+  }
+  assert.deepEqual(remote.calls, []);
+});
+
+// 本地文件通过后，只读目标需要证明两级版本和空槽或明确替换意图。
+test('subtitle uploads reject stale versions, mismatched hierarchy and implicit replacement', async t => {
+  const f = await subtitleFixture(t);
+  const draftMovie = { ...movie, subtitle: null };
+  const draftEpisode = { ...episode, subtitle: null };
+  const draftEnvelope = { ...episodeEnvelope, episode: draftEpisode };
+  for (const [label, name, args, snapshot, expected] of [
+    ['movie version', 'upload_movie_subtitle', f.movieArgs, { ...draftMovie, version: 5 }, /版本/],
+    ['unknown movie slot', 'upload_movie_subtitle', f.movieArgs, movie, /数据格式无效/],
+    ['occupied movie slot', 'upload_movie_subtitle', f.movieArgs, { ...draftMovie, subtitle: media }, /replace/],
+    ['explicit first upload', 'upload_movie_subtitle', { ...f.movieArgs, replace: false }, { ...draftMovie, subtitle: media }, /replace/],
+    ['empty movie replacement', 'upload_movie_subtitle', { ...f.movieArgs, replace: true }, draftMovie, /没有字幕/],
+    ['episode version', 'upload_episode_subtitle', f.episodeArgs, { ...draftEnvelope, episode: { ...draftEpisode, version: 5 } }, /版本/],
+    ['series version', 'upload_episode_subtitle', f.episodeArgs, { ...draftEnvelope, series_version: 9 }, /版本/],
+    ['wrong season', 'upload_episode_subtitle', f.episodeArgs, { ...draftEnvelope, episode: { ...draftEpisode, season_id: movieId } }, /数据格式无效/],
+    ['wrong series', 'upload_episode_subtitle', f.episodeArgs, { ...draftEnvelope, series_id: movieId }, /数据格式无效/],
+    ['occupied episode slot', 'upload_episode_subtitle', f.episodeArgs, { ...draftEnvelope, episode: { ...draftEpisode, subtitle: media } }, /replace/],
+  ] as const) {
+    await t.test(label, async () => {
+      const remote = fakeClient([snapshot]);
+      const tools = await registeredTools(remote.client, f);
+      await assert.rejects(tools.call(name, args), expected);
+      assert.equal(remote.calls.length, 1);
+      assert.equal(remote.calls[0].method, 'GET');
+    });
+  }
+});
+
+// 上传成功应按目标版本向字幕路由发送已检查文件，返回安全媒体元数据并保留本地原件。
+test('subtitle tools upload only to subtitle routes, advance every version and keep the source', async t => {
+  for (const [extension, mimeType] of [['vtt', 'text/vtt'], ['SSA', 'text/x-ssa'], ['ASS', 'text/x-ass']] as const) {
+    await t.test(extension, async t => {
+      const f = await subtitleFixture(t, extension);
+      const movieRemote = fakeClient([{ ...movie, subtitle: null }, f.response]);
+      const movieTools = await registeredTools(movieRemote.client, f);
+      assert.deepEqual(await movieTools.call('upload_movie_subtitle', f.movieArgs), {
+        id: movieId, version: 4, media_id: mediaId, mime_type: mimeType, byte_size: Buffer.byteLength(f.source),
+      });
+      assert.deepEqual(movieRemote.calls.map(call => [call.kind, call.path, call.mimeType]), [
+        ['json', `/api/admin/movies/${movieId}`, undefined],
+        ['upload', `/api/admin/media/movies/${movieId}/subtitle?version=3`, mimeType],
+      ]);
+
+      const episodeRemote = fakeClient([
+        { ...episodeEnvelope, episode: { ...episode, subtitle: media } },
+        { ...f.response, version: 5, series_version: 9 },
+      ]);
+      const episodeTools = await registeredTools(episodeRemote.client, f);
+      assert.deepEqual(await episodeTools.call('upload_episode_subtitle', { ...f.episodeArgs, replace: true }), {
+        id: episodeId, version: 5, series_version: 9, media_id: mediaId, mime_type: mimeType, byte_size: Buffer.byteLength(f.source),
+      });
+      assert.deepEqual(episodeRemote.calls.map(call => [call.kind, call.path, call.mimeType]), [
+        ['json', `/api/admin/series/${seriesId}/seasons/${seasonId}/episodes/${episodeId}`, undefined],
+        ['upload', `/api/admin/media/episodes/${episodeId}/subtitle?version=4&series_version=8`, mimeType],
+      ]);
+      assert.equal(await readFile(f.path, 'utf8'), f.source);
+    });
+  }
+});
+
+// 发布电影须先归档、再转草稿，之后按实际草稿版本上传，且不会自行发布。
+test('movie subtitle upload moves a published movie to draft before streaming', async t => {
+  const f = await subtitleFixture(t, 'ASS');
+  const published = { ...movie, status: 'published', subtitle: null };
+  const remote = fakeClient([published, published,
+    { ...published, status: 'archived', version: 4 }, { ...published, status: 'draft', version: 5 },
+    { ...f.response, version: 6 }]);
+  const tools = await registeredTools(remote.client, f);
+  assert.equal((await tools.call('upload_movie_subtitle', f.movieArgs)).version, 6);
+  assert.deepEqual(remote.calls.filter(call => call.method === 'POST' || call.kind === 'upload')
+    .map(call => [call.path, call.body]), [
+    [`/api/admin/movies/${movieId}/archive`, { version: 3 }],
+    [`/api/admin/movies/${movieId}/draft`, { version: 4 }],
+    [`/api/admin/media/movies/${movieId}/subtitle?version=5`, undefined],
+  ]);
+});
+
+// 已归档单集只转换自己，上传同时采用单集和父剧集的新版本。
+test('episode subtitle upload uses both updated versions without changing the parent lifecycle', async t => {
+  const f = await subtitleFixture(t, 'ASS');
+  const archived = { ...episodeEnvelope, episode: { ...episode, status: 'archived', subtitle: null } };
+  const remote = fakeClient([archived, { ...series, status: 'published' }, archived,
+    { series_version: 9, episode: { ...archived.episode, status: 'draft', version: 5 } },
+    { ...f.response, series_version: 10, version: 6 }]);
+  const tools = await registeredTools(remote.client, f);
+  const result = await tools.call('upload_episode_subtitle', f.episodeArgs);
+  assert.equal(result.series_version, 10);
+  assert.deepEqual(remote.calls.filter(call => call.method === 'POST' || call.kind === 'upload')
+    .map(call => [call.path, call.body]), [
+    [`/api/admin/series/${seriesId}/seasons/${seasonId}/episodes/${episodeId}/draft`, { version: 4, series_version: 8 }],
+    [`/api/admin/media/episodes/${episodeId}/subtitle?version=5&series_version=9`, undefined],
+  ]);
+});
+
+// 父剧集版本变更或归档后的转草稿失败时，后续步骤不能继续。
+test('subtitle upload stops before streaming when preparation fails', async t => {
+  const f = await subtitleFixture(t, 'ASS');
+  const published = { ...movie, status: 'published', subtitle: null };
+  const archived = { ...episodeEnvelope, episode: { ...episode, status: 'archived', subtitle: null } };
+  for (const [name, input, responses, code, writes] of [
+    ['upload_movie_subtitle', f.movieArgs, [published, published,
+      { ...published, status: 'archived', version: 4 }, new MovieHarborClientError('version_conflict', 409)],
+      'partial_transition', 2],
+    ['upload_episode_subtitle', f.episodeArgs, [archived, { ...series, version: 9 }], 'version_conflict', 0],
+  ] as const) {
+    const remote = fakeClient([...responses]);
+    const tools = await registeredTools(remote.client, f);
+    const result = await tools.registrations.get(name).handler(input);
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.code, code);
+    if (code === 'partial_transition') assert.equal(result.structuredContent.last_confirmed_status, 'archived');
+    assert.equal(remote.calls.filter(call => call.method === 'POST').length, writes);
+    assert(!remote.calls.some(call => call.kind === 'upload'));
+  }
+});
+
+// 转换成功后的上传失败应报告真实草稿状态和版本，且不能尝试自动发布。
+test('subtitle upload failure reports the last confirmed draft version', async t => {
+  const f = await subtitleFixture(t, 'ASS');
+  const archived = { ...movie, status: 'archived', subtitle: null };
+  const remote = fakeClient([archived, archived, { ...archived, status: 'draft', version: 4 },
+    new MovieHarborClientError('timeout')]);
+  const tools = await registeredTools(remote.client, f);
+  const result = await tools.registrations.get('upload_movie_subtitle').handler(f.movieArgs);
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.structuredContent, {
+    code: 'write_result_unknown', last_confirmed_status: 'draft', last_confirmed_version: 4,
+  });
+  assert.equal(remote.calls.filter(call => call.kind === 'upload').length, 1);
+  assert(!remote.calls.some(call => call.path.endsWith('/publish')));
+});
+
+// 响应不匹配或写入不确定时不得重复尝试，提示重新核对当前字幕和版本。
+test('subtitle upload rejects impossible results and preserves source when the result is uncertain', async t => {
+  const f = await subtitleFixture(t);
+  for (const [response, code] of [
+    [{ ...f.response, id: media.id.toUpperCase(), version: 5, series_version: 9 }, 'invalid_response'],
+    [{ ...f.response, version: 5, series_version: 10 }, 'invalid_response'],
+    [{ ...f.response, byte_size: 0, version: 5, series_version: 9 }, 'invalid_response'],
+    [{ ...f.response, mime_type: 'text/x-ssa', version: 5, series_version: 9 }, 'invalid_response'],
+    [new MovieHarborClientError('timeout'), 'write_result_unknown'],
+    [new MovieHarborClientError('media_replace_outcome_unknown'), 'media_replace_outcome_unknown'],
+    [new MovieHarborClientError('media_replace_finalization_failed'), 'media_replace_finalization_failed'],
+    [new MovieHarborClientError('validation_error'), 'validation_error'],
+  ] as const) {
+    const remote = fakeClient([{ ...episodeEnvelope, episode: { ...episode, subtitle: media } }, response]);
+    const tools = await registeredTools(remote.client, f);
+    const result = await tools.registrations.get('upload_episode_subtitle').handler({ ...f.episodeArgs, replace: true });
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.structuredContent, { code });
+    assert.match(result.content[0].text, code === 'validation_error' ? /WebVTT.*SSA/ : /管理后台.*核对.*字幕.*重新查询.*版本/);
+    assert.equal(remote.calls.filter(call => call.kind === 'upload').length, 1);
+    assert.equal(await readFile(f.path, 'utf8'), f.source);
   }
 });
