@@ -180,6 +180,7 @@ pub struct MovieDetail {
     pub duration_seconds: Option<i32>,
     pub poster_url: Option<String>,
     pub video_url: Option<String>,
+    pub subtitle_url: Option<String>,
     pub genres: Vec<PublicGenre>,
 }
 
@@ -213,6 +214,7 @@ pub struct PublicEpisode {
     pub name: String,
     pub duration_seconds: Option<i32>,
     pub video_url: Option<String>,
+    pub subtitle_url: Option<String>,
 }
 
 // 从受控存储键生成媒体 URL，供目录和详情响应组装时调用。

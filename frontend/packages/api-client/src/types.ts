@@ -123,15 +123,15 @@ export interface AdminContentListQuery {
   name?: string;
   page?: number;
 }
-// 公开电影详情与可播放媒体 URL，不包含管理媒体路径。
+// 公开电影详情及其可选视频和字幕 URL，供详情页和播放器使用。
 export interface MovieDetail {
   is_private: boolean;
   id: string; kind: "movie"; name: string; synopsis: string; year: number | null;
-  duration_seconds: number | null; poster_url: string | null; video_url: string | null; genres: PublicGenre[];
+  duration_seconds: number | null; poster_url: string | null; video_url: string | null; subtitle_url: string | null; genres: PublicGenre[];
 }
-// 公开剧集中的单集名称、序号、时长和可选视频 URL。
+// 公开剧集中的单集名称、序号、时长和可选视频及字幕 URL，供展示和选集使用。
 export interface PublicEpisode {
-  id: string; number: number; name: string; duration_seconds: number | null; video_url: string | null;
+  id: string; number: number; name: string; duration_seconds: number | null; video_url: string | null; subtitle_url: string | null;
 }
 // 公开剧集详情中的季序号及其可见单集。
 export interface PublicSeason { id: string; number: number; episodes: PublicEpisode[] }
@@ -242,12 +242,13 @@ export interface GenreSummary { id: string; name: string; enabled: boolean }
 export interface MediaSummary {
   id: string; url: string; local_path: string; original_name: string; mime_type: string; byte_size: number;
 }
-// 管理电影详情，含生命周期、版本、题材与管理媒体摘要。
+// 管理电影详情，含生命周期、版本、题材以及海报、视频和可选字幕摘要。
 export interface MovieResponse {
   is_private: boolean;
   id: string; name: string; synopsis: string; year: number | null; duration_seconds: number | null;
   status: ContentStatus; version: number; published_at: string | null; archived_at: string | null;
   created_at: string; updated_at: string; genres: GenreSummary[]; poster: MediaSummary | null; video: MediaSummary | null;
+  subtitle: MediaSummary | null;
 }
 // 管理端创建电影时提交名称及初始访问范围。
 export interface CreateMovieRequest { name: string; is_private: boolean }
@@ -263,11 +264,11 @@ export interface UpdateMovieRequest {
   version: number; name?: string | null; synopsis?: string | null; year?: number | null;
   duration_seconds?: number | null; genre_ids?: string[] | null;
 }
-// 管理单集详情，含生命周期、版本和视频媒体摘要。
+// 管理单集详情，含生命周期、版本、视频和可选字幕摘要。
 export interface EpisodeResponse {
   id: string; season_id: string; number: number; name: string; duration_seconds: number | null;
   status: ContentStatus; version: number; published_at: string | null; archived_at: string | null;
-  created_at: string; updated_at: string; video: MediaSummary | null;
+  created_at: string; updated_at: string; video: MediaSummary | null; subtitle: MediaSummary | null;
 }
 // 管理剧集中的季标识、序号及完整单集响应。
 export interface SeasonResponse { id: string; number: number; episodes: EpisodeResponse[] }
@@ -300,9 +301,11 @@ export interface UpdateEpisodeRequest {
 }
 // 单集操作返回的单集数据及其所属剧集版本。
 export interface EpisodeEnvelope { series_version: number; episode: EpisodeResponse }
-// 管理媒体上传成功返回资产信息及内容版本，不含公开目录字段。
-export interface MediaAssetResponse {
-  id: string; original_name: string; mime_type: string; byte_size: number; version: number; series_version?: number;
+// 管理媒体上传或移除后返回内容版本；单集同时返回所属剧集版本。
+export interface MediaWriteVersion { version: number; series_version?: number }
+// 管理媒体上传成功返回的资产信息及版本，供编辑器继续保存。
+export interface MediaAssetResponse extends MediaWriteVersion {
+  id: string; original_name: string; mime_type: string; byte_size: number;
 }
 // 管理端删除电影或整剧前读取的名称、版本和关联数量。
 export interface DeleteImpactResponse {

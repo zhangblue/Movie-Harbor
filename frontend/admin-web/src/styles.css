@@ -195,6 +195,10 @@ p { color: var(--mh-color-text-muted); }
 .privacy-selector small { color: var(--mh-color-text-muted); font-size: 11px; font-weight: 500; line-height: 1.4; }
 .series-privacy-selector { margin-top: 2px; }
 .media-local-path { overflow-wrap: anywhere; }
+.editor-media-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; overflow-wrap: anywhere; }
+.editor-media-download { color: var(--mh-color-accent); white-space: nowrap; }
+.editor-subtitle { border-top: 1px solid var(--mh-color-border); padding-top: 12px; }
+.editor-subtitle > .mh-button { margin-top: 8px; }
 .movie-inline-fields { display: flex; gap: 12px; max-width: 100%; }
 .movie-form textarea { resize: vertical; }
 .movie-form-actions { width: 500px; max-width: 100%; display: flex; justify-content: flex-end; gap: 9px; flex-wrap: wrap; }

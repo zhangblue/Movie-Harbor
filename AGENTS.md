@@ -41,6 +41,13 @@
 - `docs/superpowers/specs/2026-09-14-high-profile-avcc-compatibility-design.md`
 - `docs/superpowers/plans/2026-09-14-high-profile-avcc-compatibility.md`
 
+- `docs/superpowers/specs/2026-12-04-webvtt-subtitles-and-admin-download-design.md`
+- `docs/superpowers/plans/2026-12-04-webvtt-subtitles-and-admin-download.md`
+- `docs/superpowers/specs/2026-12-04-ssa-subtitles-design.md`
+- `docs/superpowers/plans/2026-12-04-ssa-subtitles.md`
+- `docs/superpowers/specs/2026-12-04-ass-subtitles-design.md`
+- `docs/superpowers/plans/2026-12-04-ass-subtitles.md`
+
 ### 工程与文档
 
 - `docs/superpowers/specs/2026-09-12-readme-guide-design.md`
@@ -100,7 +107,7 @@
 - 公开 API 只能返回有效发布内容；匿名访客仅能发现公开内容，普通用户登录后可见全部已发布内容。管理员 Cookie 不扩大公开目录范围，普通用户无后台权限；草稿、归档和无权限私密内容统一表现为不存在。
 - 电影和整剧拥有独立于生命周期的 `is_private`，所有状态都可用版本号并发校验切换；季和单集不保存访问范围，继承整剧。已有内容和缺少该字段的旧导入文件默认公开。
 - 普通用户使用独立账号、Cookie 和会话；用户名不可修改且归一化后唯一。管理员或用户本人改密会原子撤销目标用户全部会话；删除用户级联删除会话。
-- 视频不自动转码，只接受浏览器可直接播放的文件；首版不管理外挂字幕。
+- 视频不自动转码，只接受浏览器可直接播放的文件。电影与单集各允许一个可选的 UTF-8 WebVTT（`.vtt`）、SSA（`.ssa`）或 ASS（`.ass`）字幕，最大 5 MiB，仅在草稿状态下修改。
 - 电影和剧集允许没有海报；公开页面使用无文字的纯色占位区域。
 - 单集不保存简介；公开剧集详情按季、集序号展示名称和时长。
 - 管理内容列表和公开内容目录固定每页 20 条，并使用数字页码；管理列表通过 `/api/admin/contents` 统一分页电影与剧集。
@@ -108,7 +115,7 @@
 - 内容 JSON 导出覆盖全部状态，不受筛选、搜索或分页影响；必须由后端读取一致快照，不得改为前端分页聚合或逐条请求详情。`year` 只在电影、剧集层级导出；`genres` 只含按 `sort_order`、ID 稳定排序的题材名称；不得给单集复制父级年份或题材。
 - 媒体文件保存在挂载目录，数据库只保存受控文件标识和元数据。
 - 媒体 URL 由内容状态、访问范围和会话实时授权。所有媒体请求由 Caddy 先调用后端授权，允许后再提供文件和 Range；管理员可预览各状态媒体。私密响应不进入共享缓存，不承诺防下载或防盗链。
-- 媒体资产在电影海报、电影视频、剧集海报和单集视频槽位之间全局独占，不能共享。
+- 媒体资产在电影海报、电影视频、剧集海报、单集视频、电影字幕和单集字幕槽位之间全局独占，不能共享。
 - 删除电影、剧集、季或单集以及替换媒体时，成功响应前必须同步移除对应数据库记录和物理文件。
 - 系统不运行周期媒体垃圾回收；启动恢复只处理带持久清单的中断删除或替换，不扫描并删除任意孤立文件。
 

@@ -55,7 +55,12 @@ function fixture(initial: MovieResponse = movie(), intercept?: (r: Request) => R
       return json(current);
     }
     if (url.startsWith("/api/admin/media/")) {
-      const slot = url.includes("/poster?") ? "poster" : "video";
+      const slot = url.includes("/poster?") ? "poster" : url.includes("/subtitle?") ? "subtitle" : "video";
+      // 模拟字幕移除的响应版本，让后续上传必须使用新的电影版本。
+      if (slot === "subtitle" && r.method === "DELETE") {
+        current = { ...current, version: current.version + 1, subtitle: null };
+        return json({ version: current.version });
+      }
       const file = requestFormData(r).get("file") as File;
       current = { ...current, version: current.version + 1, [slot]: { id: `new-${slot}`, url: `/media/new-${slot}`, local_path: `/media/new-${slot}`, original_name: file.name, mime_type: file.type, byte_size: file.size } };
       return json({ ...current[slot], version: current.version });
@@ -69,6 +74,108 @@ function fixture(initial: MovieResponse = movie(), intercept?: (r: Request) => R
   });
   return requests;
 }
+
+// 验证保存中的字幕失败不会回退视频，重试只上传尚未保存的字幕。
+it("keeps movie video saved when a following subtitle fails and retries only the subtitle", async () => {
+  let rejected = true;
+  const requests = fixture(movie(), (r) => r.url.includes("/subtitle?") && rejected
+    ? json({ error: "invalid WebVTT", code: "media_content_mismatch" }, 422) : undefined);
+  const user = userEvent.setup();
+  editor();
+  await user.upload(await screen.findByLabelText("视频文件"), new File(["video"], "feature.mp4", { type: "video/mp4" }));
+  await user.upload(screen.getByLabelText("字幕文件"), new File(["WEBVTT"], "feature.vtt", { type: "text/vtt" }));
+  await user.click(screen.getByRole("button", { name: "保存草稿" }));
+  expect(await screen.findByRole("link", { name: "已保存视频：feature.mp4" })).toBeInTheDocument();
+  expect(await screen.findByText(/视频已保存，字幕可单独重试/)).toBeInTheDocument();
+  expect(screen.getByText(/待上传：feature.vtt/)).toBeInTheDocument();
+  rejected = false;
+  await user.click(screen.getByRole("button", { name: "保存草稿" }));
+  expect(await screen.findByText("已保存字幕：feature.vtt")).toBeInTheDocument();
+  expect(requests.filter((r) => r.url.includes("/api/admin/media/")).map((r) => r.url)).toEqual([
+    "/api/admin/media/movies/movie-1/video?version=4",
+    "/api/admin/media/movies/movie-1/subtitle?version=5",
+    "/api/admin/media/movies/movie-1/subtitle?version=6",
+  ]);
+});
+
+// 验证电影可独立补传和移除字幕，每次写入沿用最新版本。
+it.each([
+  ["captions.vtt", "text/vtt", "WEBVTT"],
+  ["captions.SSA", "", "[Script Info]"],
+  ["captions.ASS", "text/x-ass", "[Script Info]"],
+])("adds %s to a saved movie video and removes it with the latest version", async (name, type, contents) => {
+  const video = { id: "video", url: "/media/video/ab/ab000000000000000000000000000001.mp4", local_path: "/media/video", original_name: "feature.mp4", mime_type: "video/mp4", byte_size: 6 };
+  const requests = fixture(movie({ video }));
+  const user = userEvent.setup();
+  editor();
+  const file = await screen.findByLabelText("字幕文件");
+  expect(file).toHaveAttribute("accept", ".vtt,text/vtt,.ssa,text/x-ssa,.ass,text/x-ass");
+  await user.upload(file, new File([contents], name, { type }));
+  await user.click(screen.getByRole("button", { name: "保存草稿" }));
+  await screen.findByText(`已保存字幕：${name}`);
+  await user.click(screen.getByRole("button", { name: "移除字幕" }));
+  await screen.findByText("尚未上传字幕");
+  expect(requests.filter((r) => r.url.includes("/api/admin/media/")).map((r) => [r.method, r.url])).toEqual([
+    ["POST", "/api/admin/media/movies/movie-1/subtitle?version=4"],
+    ["DELETE", "/api/admin/media/movies/movie-1/subtitle?version=5"],
+  ]);
+  const upload = requests.find((r) => r.method === "POST" && r.url.includes("/subtitle?"))!;
+  expect(requestFormData(upload).get("file")).toMatchObject({ name, size: contents.length });
+});
+
+// 验证不支持的格式或空字幕会暂停发布，仍可保存视频草稿。
+it.each([["srt", "subtitle"], ["ass", ""]])("blocks publishing a movie with an invalid %s selection until it is canceled", async (extension, contents) => {
+  const subtitle = { id: "subtitle", url: "/media/subtitle/0c/0c000000000000000000000000000001.vtt", local_path: "/media/subtitle", original_name: "existing.vtt", mime_type: "text/vtt", byte_size: 6 };
+  const requests = fixture(movie({ subtitle }));
+  const user = userEvent.setup({ applyAccept: false });
+  editor();
+  await user.upload(await screen.findByLabelText("视频文件"), new File(["video"], "feature.mp4", { type: "video/mp4" }));
+  await user.upload(await screen.findByLabelText("字幕文件"), new File([contents], `replacement.${extension}`));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/\.vtt.*\.ssa.*\.ass/);
+  expect(screen.getByText("已保存字幕：existing.vtt")).toBeInTheDocument();
+  expect(screen.queryByText(/待上传：replacement/)).not.toBeInTheDocument();
+  const publish = screen.getByRole<HTMLButtonElement>("button", { name: "发布" });
+  // 直接触发表单提交事件，确认提交处理器自身也会拒绝发布意图。
+  await act(async () => { fireEvent(publish.form!, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: publish })); });
+  expect(requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  expect(publish).toBeDisabled();
+
+  await user.click(screen.getByRole("button", { name: "保存草稿" }));
+  await screen.findByRole("link", { name: "已保存视频：feature.mp4" });
+  expect(screen.getByRole("alert")).toHaveTextContent(/\.vtt.*\.ssa.*\.ass/);
+  expect(publish).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "取消选择" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(publish).toBeEnabled();
+  await user.click(publish);
+  await screen.findByRole("button", { name: "归档" });
+  expect(screen.getByText("已保存字幕：existing.vtt")).toBeInTheDocument();
+  expect(requests.filter((r) => r.url.includes("/api/admin/media/")).map((r) => r.url)).toEqual([
+    "/api/admin/media/movies/movie-1/video?version=4",
+  ]);
+});
+
+// 验证非草稿内容仍可走管理员下载入口，媒体播放链接保持原地址。
+it.each([
+  ["published", "vtt", "text/vtt"],
+  ["archived", "ssa", "text/x-ssa"],
+  ["published", "ass", "text/x-ass"],
+] as const)("offers admin downloads for a %s movie with %s subtitles without enabling writes", async (status, extension, mimeType) => {
+  const videoUrl = "/media/video/ab/ab000000000000000000000000000001.mp4";
+  const subtitleKey = `subtitle/0c/0c000000000000000000000000000001.${extension}`;
+  const subtitleUrl = `/media/${subtitleKey}`;
+  fixture(movie({
+    status,
+    video: { id: "video", url: videoUrl, local_path: videoUrl, original_name: "原视频.mp4", mime_type: "video/mp4", byte_size: 6 },
+    subtitle: { id: "subtitle", url: subtitleUrl, local_path: subtitleUrl, original_name: `字幕.${extension}`, mime_type: mimeType, byte_size: 8 },
+  }));
+  editor();
+  expect(await screen.findByRole("link", { name: "下载视频" })).toHaveAttribute("href", "/media/download/video/ab/ab000000000000000000000000000001.mp4");
+  expect(screen.getByRole("link", { name: "已保存视频：原视频.mp4" })).toHaveAttribute("href", videoUrl);
+  expect(screen.getByRole("link", { name: "下载字幕" })).toHaveAttribute("href", `/media/download/${subtitleKey}`);
+  expect(screen.queryByLabelText("字幕文件")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "移除字幕" })).not.toBeInTheDocument();
+});
 // 测试执行前准备隔离状态，避免用例互相影响。
 beforeEach(() => {
   stateUpdateGuard.afterUnmount = false;

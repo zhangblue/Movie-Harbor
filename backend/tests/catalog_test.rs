@@ -839,6 +839,8 @@ INSERT INTO genre (id, name, sort_order) VALUES
 INSERT INTO movie_genre (movie_id, genre_id) VALUES
 ('52000000-0000-0000-0000-000000000001', '53000000-0000-0000-0000-000000000002'),
 ('52000000-0000-0000-0000-000000000001', '53000000-0000-0000-0000-000000000001');
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose) VALUES ('51000000-0000-0000-0000-000000000003', 'subtitle/51/51000000000000000000000000000003.vtt', 'sample.vtt', 'text/vtt', 20, 'subtitle');
+UPDATE movie SET subtitle_asset_id = '51000000-0000-0000-0000-000000000003' WHERE id = '52000000-0000-0000-0000-000000000001';
 "#,
     )
     .await;
@@ -861,6 +863,10 @@ INSERT INTO movie_genre (movie_id, genre_id) VALUES
     assert_eq!(
         detail["video_url"],
         "/media/video/51/51000000000000000000000000000002.mp4"
+    );
+    assert_eq!(
+        detail["subtitle_url"],
+        "/media/subtitle/51/51000000000000000000000000000003.vtt"
     );
     assert_eq!(detail["genres"][0]["name"], "Earlier");
     assert_eq!(detail["genres"][1]["name"], "Later");
@@ -889,6 +895,7 @@ INSERT INTO movie_genre (movie_id, genre_id) VALUES
     .await;
     assert!(missing_media["poster_url"].is_null());
     assert!(missing_media["video_url"].is_null());
+    assert_eq!(missing_media.get("subtitle_url"), Some(&Value::Null));
 }
 
 #[tokio::test]
@@ -914,6 +921,8 @@ INSERT INTO episode (id, season_id, number, name, duration_seconds, video_asset_
 ('64000000-0000-0000-0000-000000000001', '63000000-0000-0000-0000-000000000001', 1, 'Dulcinea', 2700, '61000000-0000-0000-0000-000000000002', 'published', '2026-01-01T00:00:00Z'),
 ('64000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000002', 1, 'Draft episode', 100, NULL, 'draft', NULL),
 ('64000000-0000-0000-0000-000000000004', '63000000-0000-0000-0000-000000000002', 2, 'Archived episode', 100, NULL, 'archived', '2025-01-01T00:00:00Z');
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose) VALUES ('61000000-0000-0000-0000-000000000003', 'subtitle/61/61000000000000000000000000000003.vtt', 'sample.vtt', 'text/vtt', 20, 'subtitle');
+UPDATE episode SET subtitle_asset_id = '61000000-0000-0000-0000-000000000003' WHERE id = '64000000-0000-0000-0000-000000000001';
 "#,
     )
     .await;
@@ -933,12 +942,20 @@ INSERT INTO episode (id, season_id, number, name, duration_seconds, video_asset_
     let episode = &detail["seasons"][0]["episodes"][0];
     assert!(episode.get("synopsis").is_none());
     assert_eq!(episode["name"], "Dulcinea");
+    assert_eq!(
+        episode["subtitle_url"],
+        "/media/subtitle/61/61000000000000000000000000000003.vtt"
+    );
     assert_eq!(episode["duration_seconds"], 2700);
     assert_eq!(
         detail["seasons"][0]["episodes"][0]["video_url"],
         "/media/video/61/61000000000000000000000000000002.webm"
     );
     assert_eq!(detail["seasons"][0]["episodes"][1]["name"], "Second");
+    assert_eq!(
+        detail["seasons"][0]["episodes"][1].get("subtitle_url"),
+        Some(&Value::Null)
+    );
     assert!(detail["seasons"][0]["episodes"][1]["video_url"].is_null());
     assert_public_payload(&detail);
 

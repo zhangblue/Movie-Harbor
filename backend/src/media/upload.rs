@@ -8,17 +8,23 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
     QueryFilter, QuerySelect, Set, sea_query::Expr,
 };
+use serde::Serialize;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug)]
-/// 附件目标槽位，供上传流程选择内容类型及版本校验。
+/// 附件目标槽位，供上传或移除流程选择媒体类型和并发版本。
 pub enum AttachmentTarget {
     MoviePoster {
         id: Uuid,
         version: i64,
     },
     MovieVideo {
+        id: Uuid,
+        version: i64,
+    },
+    /// 电影的可选字幕槽位按电影版本写入。
+    MovieSubtitle {
         id: Uuid,
         version: i64,
     },
@@ -31,24 +37,33 @@ pub enum AttachmentTarget {
         version: i64,
         series_version: Option<i64>,
     },
+    /// 单集的可选字幕槽位同时校验单集版本和父剧版本。
+    EpisodeSubtitle {
+        id: Uuid,
+        version: i64,
+        series_version: i64,
+    },
 }
 
 impl AttachmentTarget {
-    /// 在准备附件上传时根据目标槽位选择海报或视频类型。
-    fn kind(self) -> MediaKind {
+    /// 在读写附件前根据目标槽位选择媒体类型。
+    pub(crate) fn kind(self) -> MediaKind {
         match self {
             Self::MoviePoster { .. } | Self::SeriesPoster { .. } => MediaKind::Poster,
             Self::MovieVideo { .. } | Self::EpisodeVideo { .. } => MediaKind::Video,
+            Self::MovieSubtitle { .. } | Self::EpisodeSubtitle { .. } => MediaKind::Subtitle,
         }
     }
 
-    /// 在准备附件上传时取得目标内容的预期版本。
+    /// 在准备附件写入时取得目标内容的预期版本。
     fn expected_version(self) -> i64 {
         match self {
             Self::MoviePoster { version, .. }
             | Self::MovieVideo { version, .. }
+            | Self::MovieSubtitle { version, .. }
             | Self::SeriesPoster { version, .. }
-            | Self::EpisodeVideo { version, .. } => version,
+            | Self::EpisodeVideo { version, .. }
+            | Self::EpisodeSubtitle { version, .. } => version,
         }
     }
 }
@@ -60,7 +75,7 @@ struct AttachmentMetadata {
     original_name: String,
 }
 
-/// 单集暂时只持有分片；海报和电影沿用已完成正式提升的上传结果。
+/// 单集暂时只持有分片；整剧海报和电影媒体沿用已完成正式提升的上传结果。
 enum AttachmentFile {
     EpisodePart(super::storage::ValidatedUpload),
     Stored(StoredFile),
@@ -80,9 +95,11 @@ pub(crate) struct CommittedAttachment {
     pub series_version: Option<i64>,
 }
 
-/// 槽位切换结果，供提交附件时传递更新后的版本。
-struct SwitchOutcome {
+/// 槽位变更结果，供附件提交与字幕移除接口返回更新后的版本。
+#[derive(Serialize)]
+pub(crate) struct SwitchOutcome {
     version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     series_version: Option<i64>,
 }
 
@@ -296,11 +313,18 @@ pub(crate) async fn prepare_attachment<S: ChunkSource + Send>(
     let id = Uuid::new_v4();
     let storage = session.storage.clone();
     let file = match target {
-        AttachmentTarget::EpisodeVideo { .. } => {
-            // 只验证私有分片，最终事务核对父子版本前不会创建正式目录或发布 v2 凭证。
+        AttachmentTarget::EpisodeVideo { .. } | AttachmentTarget::EpisodeSubtitle { .. } => {
+            // 只验证私有分片，最终事务核对父子版本前不会创建正式目录或发布恢复凭证。
             AttachmentFile::EpisodePart(
                 session
-                    .stage_episode(id, original_name, declared_mime, policy, source)
+                    .stage_episode(
+                        id,
+                        target.kind(),
+                        original_name,
+                        declared_mime,
+                        policy,
+                        source,
+                    )
                     .await?,
             )
         }
@@ -345,7 +369,7 @@ pub(crate) async fn commit_attachment(
                     return Err(error);
                 }
             };
-            // 父、季、集行锁持续到提交；只有此时才创建 v2 证据并提升文件。
+            // 父、季、集行锁持续到提交；只有此时才创建恢复凭证并提升附件。
             match part.promote(&pending.storage) {
                 Ok(stored) => (stored, Some(slot)),
                 Err(failure) => {
@@ -422,6 +446,47 @@ pub(crate) async fn commit_attachment(
     })
 }
 
+/// 管理员移除字幕时更新空槽位与版本，按同一恢复协议隔离并同步删除旧资产。
+pub(crate) async fn remove_subtitle_attachment(
+    db: &DatabaseConnection,
+    storage: &LocalMediaStorage,
+    target: AttachmentTarget,
+) -> Result<SwitchOutcome, MediaError> {
+    if target.kind() != MediaKind::Subtitle {
+        return Err(MediaError::SubtitleFormatUnsupported);
+    }
+    if target.expected_version() <= 0 {
+        return Err(MediaError::InvalidVersion);
+    }
+    // 先获取进程内文件锁再开启媒体事务，沿用替换时的全局顺序，避免与删除或恢复互锁。
+    let removal = removal::acquire(storage).await?;
+    let tx = super::transaction::begin(db).await?;
+    let mut staged = None;
+    let outcome = match switch_reference(&tx, target, None, &removal, &mut staged, None).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // 尚未提交，清空槽位失败时恢复旧文件；恢复失败保留清单供下次启动处理。
+            let _ = tx.rollback().await;
+            if let Some(staged) = staged {
+                staged
+                    .restore(storage)
+                    .map_err(|_| MediaError::ReplacementFailed)?;
+            }
+            return Err(error);
+        }
+    };
+    // 提交失败可能已经落库，此时保留旧文件的隔离清单，由启动恢复用实际引用判断去留。
+    tx.commit()
+        .await
+        .map_err(|_| MediaError::ReplacementOutcomeUnknown)?;
+    if let Some(staged) = staged {
+        staged
+            .finish(storage)
+            .map_err(|_| MediaError::ReplacementFinalizationFailed)?;
+    }
+    Ok(outcome)
+}
+
 /// 在附件事务提交前登记新资产、切换引用并暂存旧资产。
 async fn replace_before_commit(
     tx: &DatabaseTransaction,
@@ -440,16 +505,8 @@ async fn replace_before_commit(
         stored,
     )
     .await?;
-    let outcome = switch_reference(
-        tx,
-        metadata.target,
-        asset.id,
-        metadata.target.expected_version(),
-        removal,
-        staged,
-        slot,
-    )
-    .await?;
+    let outcome =
+        switch_reference(tx, metadata.target, Some(asset.id), removal, staged, slot).await?;
     let committed = CommittedAttachment {
         asset,
         version: outcome.version,
@@ -486,7 +543,7 @@ struct LockedEpisodeSlot {
     episode: episode::Model,
 }
 
-/// 已持有本地文件锁时用短事务检查父子版本，旧调用方仍按单集版本在提交时检查。
+/// 在读取单集附件正文前用短事务预检父子版本，旧视频调用方仍可只在提交时检查单集版本。
 pub(crate) async fn preflight_episode(
     db: &DatabaseConnection,
     target: AttachmentTarget,
@@ -496,7 +553,7 @@ pub(crate) async fn preflight_episode(
         AttachmentTarget::EpisodeVideo {
             series_version: Some(_),
             ..
-        }
+        } | AttachmentTarget::EpisodeSubtitle { .. }
     ) {
         let tx = super::transaction::begin(db).await?;
         let check = lock_target_episode(&tx, target).await;
@@ -512,13 +569,23 @@ async fn lock_target_episode(
     tx: &DatabaseTransaction,
     target: AttachmentTarget,
 ) -> Result<LockedEpisodeSlot, MediaError> {
-    let AttachmentTarget::EpisodeVideo {
-        id,
-        version,
-        series_version,
-    } = target
-    else {
-        return Err(MediaError::InvalidVersion);
+    let (id, version, series_version) = match target {
+        AttachmentTarget::EpisodeVideo {
+            id,
+            version,
+            series_version,
+        } => (id, version, series_version),
+        AttachmentTarget::EpisodeSubtitle {
+            id,
+            version,
+            series_version,
+        } => {
+            if version <= 0 || series_version <= 0 {
+                return Err(MediaError::InvalidVersion);
+            }
+            (id, version, Some(series_version))
+        }
+        _ => return Err(MediaError::InvalidVersion),
     };
     let slot = lock_episode_slot(tx, id, version).await?;
     if series_version.is_some_and(|expected| slot.parent.version != expected) {
@@ -574,19 +641,20 @@ async fn lock_episode_slot(
     })
 }
 
-/// 在替换事务中锁定目标并检查版本，再切换槽位和删除旧资产记录。
+/// 在替换或移除事务中锁定目标，再通过版本校验切换槽位和删除旧资产记录。
 async fn switch_reference(
     tx: &DatabaseTransaction,
     target: AttachmentTarget,
-    new_id: Uuid,
-    expected_version: i64,
+    new_id: Option<Uuid>,
     removal: &RemovalSession,
     staged: &mut Option<StagedOperation>,
     checked_slot: Option<LockedEpisodeSlot>,
 ) -> Result<SwitchOutcome, MediaError> {
     // 每个槽位先锁定其归属对象并重检版本；单集路径额外锁定祖先以维持层级写入顺序。
     match target {
-        AttachmentTarget::MoviePoster { id, .. } | AttachmentTarget::MovieVideo { id, .. } => {
+        AttachmentTarget::MoviePoster { id, version }
+        | AttachmentTarget::MovieVideo { id, version }
+        | AttachmentTarget::MovieSubtitle { id, version } => {
             let model = movie::Entity::find_by_id(id)
                 .lock_exclusive()
                 .one(tx)
@@ -595,54 +663,33 @@ async fn switch_reference(
             if model.status != "draft" {
                 return Err(MediaError::ReadOnly);
             }
-            if model.version != expected_version {
+            if model.version != version {
                 return Err(MediaError::VersionConflict);
             }
-            let old = match target {
-                AttachmentTarget::MoviePoster { .. } => model.poster_asset_id,
-                _ => model.video_asset_id,
+            let (old, column) = match target.kind() {
+                MediaKind::Poster => (model.poster_asset_id, movie::Column::PosterAssetId),
+                MediaKind::Video => (model.video_asset_id, movie::Column::VideoAssetId),
+                MediaKind::Subtitle => (model.subtitle_asset_id, movie::Column::SubtitleAssetId),
             };
             let old_to_delete = stage_old_asset(tx, removal, staged, old).await?;
-            // 电影槽位与旧资产删除共享写入结果，失败时由外层事务和暂存清单一并恢复。
-            let database_result: Result<(), MediaError> = async {
-                let result = match target {
-                    AttachmentTarget::MoviePoster { .. } => {
-                        movie::Entity::update_many()
-                            .col_expr(movie::Column::PosterAssetId, Expr::value(Some(new_id)))
-                            .col_expr(movie::Column::Version, Expr::value(expected_version + 1))
-                            .col_expr(
-                                movie::Column::UpdatedAt,
-                                Expr::value(chrono::Utc::now().fixed_offset()),
-                            )
-                            .filter(movie::Column::Id.eq(model.id))
-                            .filter(movie::Column::Version.eq(expected_version))
-                            .exec(tx)
-                            .await?
-                    }
-                    AttachmentTarget::MovieVideo { .. } => {
-                        movie::Entity::update_many()
-                            .col_expr(movie::Column::VideoAssetId, Expr::value(Some(new_id)))
-                            .col_expr(movie::Column::Version, Expr::value(expected_version + 1))
-                            .col_expr(
-                                movie::Column::UpdatedAt,
-                                Expr::value(chrono::Utc::now().fixed_offset()),
-                            )
-                            .filter(movie::Column::Id.eq(model.id))
-                            .filter(movie::Column::Version.eq(expected_version))
-                            .exec(tx)
-                            .await?
-                    }
-                    _ => unreachable!(),
-                };
-                if result.rows_affected != 1 {
-                    return Err(MediaError::VersionConflict);
-                }
-                delete_old_asset(tx, old_to_delete).await
+            // 电影槽位与旧资产删除共享事务；任一步失败会触发外层回滚并恢复暂存文件。
+            let result = movie::Entity::update_many()
+                .col_expr(column, Expr::value(new_id))
+                .col_expr(movie::Column::Version, Expr::value(version + 1))
+                .col_expr(
+                    movie::Column::UpdatedAt,
+                    Expr::value(chrono::Utc::now().fixed_offset()),
+                )
+                .filter(movie::Column::Id.eq(model.id))
+                .filter(movie::Column::Version.eq(version))
+                .exec(tx)
+                .await?;
+            if result.rows_affected != 1 {
+                return Err(MediaError::VersionConflict);
             }
-            .await;
-            database_result?;
+            delete_old_asset(tx, old_to_delete).await?;
             Ok(SwitchOutcome {
-                version: expected_version + 1,
+                version: version + 1,
                 series_version: None,
             })
         }
@@ -663,7 +710,7 @@ async fn switch_reference(
             // 整剧海报引用、版本和旧资产一起更新；收集失败供外层恢复旧文件，避免半完成替换。
             let database_result: Result<(), MediaError> = async {
                 let result = series::Entity::update_many()
-                    .col_expr(series::Column::PosterAssetId, Expr::value(Some(new_id)))
+                    .col_expr(series::Column::PosterAssetId, Expr::value(new_id))
                     .col_expr(series::Column::Version, Expr::value(version + 1))
                     .col_expr(
                         series::Column::UpdatedAt,
@@ -685,20 +732,25 @@ async fn switch_reference(
                 series_version: None,
             })
         }
-        AttachmentTarget::EpisodeVideo { id, version, .. } => {
+        AttachmentTarget::EpisodeVideo { version, .. }
+        | AttachmentTarget::EpisodeSubtitle { version, .. } => {
             let LockedEpisodeSlot {
                 parent,
                 episode: model,
             } = match checked_slot {
                 Some(slot) => slot,
-                None => lock_episode_slot(tx, id, version).await?,
+                None => lock_target_episode(tx, target).await?,
             };
-            let old = model.video_asset_id;
+            let (old, column) = if target.kind() == MediaKind::Subtitle {
+                (model.subtitle_asset_id, episode::Column::SubtitleAssetId)
+            } else {
+                (model.video_asset_id, episode::Column::VideoAssetId)
+            };
             let old_to_delete = stage_old_asset(tx, removal, staged, old).await?;
-            // 单集视频替换同时推进单集与整剧版本；任一写入失败均返回外层恢复暂存状态。
+            // 单集媒体更改同时推进单集与整剧版本；任一写入失败均返回外层恢复暂存状态。
             let database_result: Result<(), MediaError> = async {
                 let episode_result = episode::Entity::update_many()
-                    .col_expr(episode::Column::VideoAssetId, Expr::value(Some(new_id)))
+                    .col_expr(column, Expr::value(new_id))
                     .col_expr(episode::Column::Version, Expr::value(version + 1))
                     .col_expr(
                         episode::Column::UpdatedAt,
@@ -778,7 +830,7 @@ async fn delete_old_asset(
     let Some(old_id) = old_id else {
         return Ok(());
     };
-    // 旧文件已隔离且新引用已写入同一事务后，才删除旧资产记录以保持全局槽位独占。
+    // 旧文件已隔离且槽位变更已写入同一事务后，才删除旧资产记录以保持全局槽位独占。
     let deleted = media_asset::Entity::delete_by_id(old_id).exec(tx).await?;
     if deleted.rows_affected != 1 {
         return Err(MediaError::ReplacementFailed);

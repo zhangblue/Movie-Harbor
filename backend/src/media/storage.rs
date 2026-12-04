@@ -177,43 +177,41 @@ impl UploadSession<'_> {
             .map_err(|failure| failure.rollback())
     }
 
-    /// 单集视频先只写入和验证 .part，保留文件描述符及本地锁交给最终版本检查。
+    /// 单集附件先只写入和验证 .part，保留文件描述符及本地锁交给最终版本检查。
     pub(crate) async fn stage_episode<S: ChunkSource + Send>(
         self,
         resource_id: Uuid,
+        kind: MediaKind,
         original_name: &str,
         declared_mime: &str,
         policy: &UploadPolicy,
         source: S,
     ) -> Result<ValidatedUpload, MediaError> {
-        let spec = self.spec(
-            resource_id,
-            MediaKind::Video,
-            original_name,
-            declared_mime,
-            policy,
-        )?;
+        let spec = self.spec(resource_id, kind, original_name, declared_mime, policy)?;
         self.stage(spec, source, false).await
     }
 
     /// 在接收正文前统一校验上传声明、名称和格式策略，两个入口使用相同的限制。
-    fn spec<'a>(
+    fn spec(
         &self,
         resource_id: Uuid,
         kind: MediaKind,
         original_name: &str,
-        declared_mime: &'a str,
+        declared_mime: &str,
         policy: &UploadPolicy,
-    ) -> Result<StoreSpec<'a>, MediaError> {
+    ) -> Result<StoreSpec, MediaError> {
         if kind == MediaKind::Video && self.capacity.is_none() {
             return Err(MediaError::DeclaredSizeInvalid);
         }
         Ok(StoreSpec {
             resource_id,
             kind,
-            declared_mime,
             format: validation::validate_metadata(kind, original_name, declared_mime, policy)?,
-            max_bytes: policy.max_bytes(),
+            max_bytes: if kind == MediaKind::Subtitle {
+                validation::MAX_SUBTITLE_BYTES
+            } else {
+                policy.max_bytes()
+            },
             declared_bytes: self.capacity.map(|requirement| requirement.declared_bytes),
         })
     }
@@ -221,7 +219,7 @@ impl UploadSession<'_> {
     /// 临时文件守卫在首次写入前接管本地锁，直至分片丢弃或正式文件完成登记。
     async fn stage<S: ChunkSource + Send>(
         self,
-        spec: StoreSpec<'_>,
+        spec: StoreSpec,
         mut source: S,
         prepare_directories: bool,
     ) -> Result<ValidatedUpload, MediaError> {
@@ -261,7 +259,7 @@ impl UploadSession<'_> {
             directories,
             capacity: self.capacity,
             cleanup,
-            mime_type: spec.declared_mime.to_owned(),
+            mime_type: spec.format.mime_type.to_owned(),
             marker_name: format!("{simple}.pending"),
         })
     }
@@ -648,10 +646,9 @@ impl Drop for PendingCleanup {
 }
 
 /// 元数据校验通过后传给流式写入阶段的上传参数，固定格式、用途和大小上限。
-struct StoreSpec<'a> {
+struct StoreSpec {
     resource_id: Uuid,
     kind: MediaKind,
-    declared_mime: &'a str,
     format: validation::ExpectedFormat,
     max_bytes: u64,
     declared_bytes: Option<u64>,
@@ -841,14 +838,14 @@ impl LocalMediaStorage {
             .await
     }
 
-    /// 内部上传入口按槽位要求视频声明，海报沿用既有字节上限。
+    /// 在内部上传入口仅为视频要求声明字节数并执行媒体卷容量检查。
     pub(crate) async fn begin_typed_upload(
         &self,
         kind: MediaKind,
         declared_bytes: Option<u64>,
     ) -> Result<UploadSession<'_>, MediaError> {
         let capacity = match kind {
-            MediaKind::Poster => None,
+            MediaKind::Poster | MediaKind::Subtitle => None,
             MediaKind::Video => Some(UploadCapacityRequirement::video(
                 declared_bytes.ok_or(MediaError::DeclaredSizeInvalid)?,
             )),
@@ -899,7 +896,7 @@ impl LocalMediaStorage {
     async fn write_part<S: ChunkSource + Send>(
         &self,
         temp_name: &str,
-        spec: &StoreSpec<'_>,
+        spec: &StoreSpec,
         source: &mut S,
         key: String,
         cleanup: &mut PendingCleanup,
@@ -2155,9 +2152,6 @@ fn parse_storage_key(key: &str) -> Result<(&str, &str, &str), MediaError> {
 /// 受控键拆分后核对用途、分片、资源 ID 与扩展名关系，避免把任意文件纳入存储操作。
 fn validate_storage_key_parts(kind: &str, shard: &str, file: &str) -> Result<(), MediaError> {
     // 用途、分片前缀、资源 ID 与扩展名必须相互匹配，不能把任意根目录内文件当作媒体处理。
-    if !matches!(kind, "poster" | "video") {
-        return Err(MediaError::InvalidStorageKey);
-    }
     let (stem, extension) = file.rsplit_once('.').ok_or(MediaError::InvalidStorageKey)?;
     // 分片和资源 ID 共用固定长度小写十六进制规则，任一不符都会使整个键失效。
     let valid_hex = |value: &str, length| {
@@ -2172,6 +2166,7 @@ fn validate_storage_key_parts(kind: &str, shard: &str, file: &str) -> Result<(),
     let valid_extension = match kind {
         "poster" => matches!(extension, "jpg" | "png" | "webp"),
         "video" => matches!(extension, "mp4" | "webm" | "ogv"),
+        "subtitle" => matches!(extension, "vtt" | "ssa" | "ass"),
         _ => false,
     };
     valid_extension

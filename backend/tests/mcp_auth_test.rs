@@ -196,6 +196,39 @@ fn route_allowed_for_content_poster() {
 }
 
 #[test]
+/// 验证 MCP 只允许上传电影和单集字幕，字幕删除及管理员下载不在白名单内。
+fn route_allowed_for_subtitle_upload_only() {
+    for content in ["movies", "episodes"] {
+        let path = format!("/api/admin/media/{content}/{ID}/subtitle");
+        assert!(mcp::route_allowed(&Method::POST, &path), "{path}");
+        for method in [
+            Method::GET,
+            Method::HEAD,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ] {
+            assert!(!mcp::route_allowed(&method, &path), "{method} {path}");
+        }
+        for neighbor in [
+            format!("/api/admin/media/{content}/not-a-uuid/subtitle"),
+            format!("{path}/"),
+            format!("{path}/extra"),
+        ] {
+            assert!(!mcp::route_allowed(&Method::POST, &neighbor), "{neighbor}");
+        }
+    }
+    assert!(!mcp::route_allowed(
+        &Method::POST,
+        &format!("/api/admin/media/series/{ID}/subtitle"),
+    ));
+    assert!(!mcp::route_allowed(
+        &Method::GET,
+        "/media/download/subtitle/00/00000000000040008000000000000001.vtt",
+    ));
+}
+
+#[test]
 /// 验证单集状态转换的请求必须匹配动作和全部层级标识。
 fn route_allowed_for_episode_lifecycle() {
     let episode = format!("/api/admin/series/{ID}/seasons/{ID}/episodes/{ID}");
@@ -391,6 +424,34 @@ async fn bearer_can_reach_content_poster_upload_routes() {
             StatusCode::BAD_REQUEST,
             "{path}"
         );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+/// 验证字幕上传接受 Bearer，字幕移除仍需要管理员会话。
+async fn bearer_reaches_subtitle_upload_routes_but_cannot_remove_subtitles() {
+    let (_db, app, root) = setup(true).await;
+    let bearer = format!("Bearer {KEY}");
+    let headers = [("host", "harbor.test"), ("authorization", bearer.as_str())];
+    for (content, query) in [
+        ("movies", "version=1"),
+        ("episodes", "version=1&series_version=1"),
+    ] {
+        let path = format!("/api/admin/media/{content}/{ID}/subtitle?{query}");
+        // 缺少 Multipart 边界的上传应进入处理器；同一路径删除先被身份策略拒绝。
+        for (method, expected) in [
+            ("POST", StatusCode::BAD_REQUEST),
+            ("DELETE", StatusCode::UNAUTHORIZED),
+        ] {
+            assert_eq!(
+                send(&app, method, &path, json!({}), &headers)
+                    .await
+                    .status(),
+                expected,
+                "{method} {path}"
+            );
+        }
     }
     std::fs::remove_dir_all(root).unwrap();
 }

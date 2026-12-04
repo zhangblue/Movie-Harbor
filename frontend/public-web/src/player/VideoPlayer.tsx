@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { completeProgress, clearProgress, getProgress, saveProgress, type PlaybackContentKey } from "./progressStore";
 import { useViewer } from "../auth/ViewerContext";
 import { usePlaybackRecovery } from "./usePlaybackRecovery";
+import { isStyledSubtitle, StyledSubtitle } from "./StyledSubtitle";
 
-// 由电影或剧集播放页渲染视频，协调播放状态与本地进度。
-export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume, onComplete }: {
+// 由电影或剧集播放页渲染视频并选择原生字幕或 JASSUB 渲染，协调播放状态与本地进度。
+export function VideoPlayer({ contentKey, src, subtitleUrl, title, viewerId, seriesId, resume, onComplete }: {
   contentKey: PlaybackContentKey;
   src: string;
+  subtitleUrl?: string | null;
   title: string;
   viewerId?: string;
   seriesId?: string;
@@ -15,6 +17,8 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
 }) {
   const { syncProgress, authenticated, validate } = useViewer();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const styledSubtitleUrl = isStyledSubtitle(subtitleUrl) ? subtitleUrl : undefined;
   const lastSavedAt = useRef(Date.now());
   const savedProgress = useRef(getProgress(contentKey, undefined, viewerId));
   const canPersist = useRef(savedProgress.current === null);
@@ -112,56 +116,70 @@ export function VideoPlayer({ contentKey, src, title, viewerId, seriesId, resume
   };
 
   return <div className="video-player">
-    <video
-      ref={videoRef}
-      data-testid="native-video"
-      aria-label={title}
-      controls={resumeChoice !== "pending"}
-      tabIndex={resumeChoice === "pending" ? -1 : undefined}
-      preload="metadata"
-      src={src}
-      onLoadedMetadata={(event) => {
-        // 重载元数据就绪后先恢复故障前位置，等待原生播放按钮，不触发自动播放。
-        if (restorePosition.current !== null) {
-          const video = event.currentTarget;
-          if (!Number.isFinite(video.duration) || video.duration <= 0) return;
-          if (resumeChoice !== "pending") {
-            video.currentTime = Math.max(0, Math.min(restorePosition.current, video.duration));
+    <div className="video-stage" ref={stageRef}>
+      <video
+        ref={videoRef}
+        data-testid="native-video"
+        aria-label={title}
+        controls={resumeChoice !== "pending"}
+        playsInline={Boolean(styledSubtitleUrl)}
+        controlsList={styledSubtitleUrl ? "nofullscreen" : undefined}
+        disablePictureInPicture={Boolean(styledSubtitleUrl)}
+        tabIndex={resumeChoice === "pending" ? -1 : undefined}
+        preload="metadata"
+        src={src}
+        onLoadedMetadata={(event) => {
+          // 重载元数据就绪后先恢复故障前位置，等待原生播放按钮，不触发自动播放。
+          if (restorePosition.current !== null) {
+            const video = event.currentTarget;
+            if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+            if (resumeChoice !== "pending") {
+              video.currentTime = Math.max(0, Math.min(restorePosition.current, video.duration));
+            }
+            restorePosition.current = null;
+            recovery.restored();
+            return;
           }
-          restorePosition.current = null;
-          recovery.restored();
-          return;
-        }
-        // 元数据给出真实时长后只恢复位置，等用户通过原生控件开始播放。
-        if (resumeChoice !== "continue" || !savedProgress.current) return;
-        restoreSavedPosition(event.currentTarget);
-      }}
-      onTimeUpdate={() => {
-        rememberPosition();
-        // 播放过程中最多每五秒写一次本地进度，暂停和离页仍由各自事件立即保存。
-        if (Date.now() - lastSavedAt.current >= 5_000) persist();
-      }}
-      onPause={() => { rememberPosition(); persist(); }}
-      onPlay={() => {
-        // 历史入口只定位，实际开始播放后才允许记录新的观看时间和进度。
-        if (resumeChoice === "continue") canPersist.current = true;
-        completed.current = false;
-      }}
-      onEnded={(event) => {
-        // 重载尚未恢复的位置和错误事件不能制造虚假的“已看完”记录。
-        if (recovery.blocksProgress.current || restorePosition.current !== null || !canPersist.current || event.currentTarget.error) return;
-        // 只有浏览器确认 ended 时标记完成；随后让剧集页把游标推进到下一集。
-        completed.current = true;
-        completeProgress(contentKey, event.currentTarget.currentTime, event.currentTarget.duration, undefined, viewerId, seriesId);
-        if (viewerId) void syncProgress();
-        onComplete?.();
-      }}
-      onCanPlay={() => recovery.ready()}
-      onPlaying={() => recovery.ready(true)}
-      onWaiting={() => recovery.waiting()}
-      onStalled={() => recovery.waiting()}
-      onError={(event) => { captureRecoveryPosition(); recovery.fail(event.currentTarget.error?.code); }}
-    />
+          // 元数据给出真实时长后只恢复位置，等用户通过原生控件开始播放。
+          if (resumeChoice !== "continue" || !savedProgress.current) return;
+          restoreSavedPosition(event.currentTarget);
+        }}
+        onTimeUpdate={() => {
+          rememberPosition();
+          // 播放过程中最多每五秒写一次本地进度，暂停和离页仍由各自事件立即保存。
+          if (Date.now() - lastSavedAt.current >= 5_000) persist();
+        }}
+        onPause={() => { rememberPosition(); persist(); }}
+        onPlay={() => {
+          // 历史入口只定位，实际开始播放后才允许记录新的观看时间和进度。
+          if (resumeChoice === "continue") canPersist.current = true;
+          completed.current = false;
+        }}
+        onEnded={(event) => {
+          // 重载尚未恢复的位置和错误事件不能制造虚假的“已看完”记录。
+          if (recovery.blocksProgress.current || restorePosition.current !== null || !canPersist.current || event.currentTarget.error) return;
+          // 只有浏览器确认 ended 时标记完成；随后让剧集页把游标推进到下一集。
+          completed.current = true;
+          completeProgress(contentKey, event.currentTarget.currentTime, event.currentTarget.duration, undefined, viewerId, seriesId);
+          if (viewerId) void syncProgress();
+          onComplete?.();
+        }}
+        onCanPlay={() => recovery.ready()}
+        onPlaying={() => recovery.ready(true)}
+        onWaiting={() => recovery.waiting()}
+        onStalled={() => recovery.waiting()}
+        onError={(event) => {
+          // React 媒体错误可冒泡；只对视频元素自身的错误保存位置并启动恢复。
+          if (event.target !== event.currentTarget) return;
+          captureRecoveryPosition();
+          recovery.fail(event.currentTarget.error?.code);
+        }}
+      >
+        {/* 由浏览器默认启用原生字幕，并让观众使用原生控件开关。 */}
+        {subtitleUrl && !styledSubtitleUrl && <track key={subtitleUrl} kind="subtitles" label="字幕" srcLang="und" src={subtitleUrl} default />}
+      </video>
+      {styledSubtitleUrl && <StyledSubtitle key={styledSubtitleUrl} url={styledSubtitleUrl} videoRef={videoRef} stageRef={stageRef} />}
+    </div>
     <div className="playback-feedback" aria-busy={recovery.busy}>
       <p className={`playback-message${recovery.error ? " playback-error" : ""}`} role={recovery.error ? "alert" : "status"}>{recovery.message}</p>
       {recovery.canRetry && <button type="button" className="pill" disabled={recovery.busy} onClick={retryPlayback}>重新加载视频</button>}

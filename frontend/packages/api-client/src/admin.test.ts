@@ -1,6 +1,6 @@
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 
-import { apiErrorCode, bulkActionProblems, bulkUpdateAdminContent, changePassword, createGenre, deleteMovie, getEpisodeDeleteImpact, getMovieDeleteImpact, getSeasonDeleteImpact, getSession, listAdminContent, uploadMedia } from "./admin";
+import { apiErrorCode, bulkActionProblems, bulkUpdateAdminContent, changePassword, createGenre, deleteMovie, deleteSubtitle, getEpisodeDeleteImpact, getMovieDeleteImpact, getSeasonDeleteImpact, getSession, listAdminContent, uploadMedia, uploadSubtitle } from "./admin";
 import { ApiError, apiRequest, clearCsrfToken, setCsrfToken } from "./http";
 import * as client from "./index";
 import type {
@@ -13,6 +13,37 @@ import type {
 afterEach(() => {
   clearCsrfToken();
   vi.unstubAllGlobals();
+});
+
+// 验证电影和单集的字幕写入共用版本化路径，单集同时校验所属剧集版本。
+it("uploads and removes subtitles through the versioned admin media paths", async () => {
+  const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify(
+    init?.method === "POST"
+      ? { id: "vtt-1", original_name: "title.vtt", mime_type: "text/vtt", byte_size: 8, version: 8, series_version: 10 }
+      : { version: 8, series_version: 10 },
+  ), { headers: { "content-type": "application/json" } }));
+  vi.stubGlobal("fetch", fetchMock);
+  setCsrfToken("session-csrf");
+  const file = new File(["WEBVTT\n\n"], "title.vtt", { type: "text/vtt" });
+  await expect(uploadSubtitle({ kind: "movies", id: "movie/1" }, file, 7)).resolves.toMatchObject({ id: "vtt-1", version: 8 });
+  await expect(uploadSubtitle({ kind: "episodes", id: "episode/1", seriesVersion: 9 }, file, 7)).resolves.toMatchObject({ version: 8, series_version: 10 });
+  await expect(deleteSubtitle({ kind: "movies", id: "movie/1" }, 7)).resolves.toMatchObject({ version: 8 });
+  await expect(deleteSubtitle({ kind: "episodes", id: "episode/1", seriesVersion: 9 }, 7)).resolves.toEqual({ version: 8, series_version: 10 });
+
+  const calls = fetchMock.mock.calls;
+  expect(calls.map(([url, init]) => [init?.method, url])).toEqual([
+    ["POST", "/api/admin/media/movies/movie%2F1/subtitle?version=7"],
+    ["POST", "/api/admin/media/episodes/episode%2F1/subtitle?version=7&series_version=9"],
+    ["DELETE", "/api/admin/media/movies/movie%2F1/subtitle?version=7"],
+    ["DELETE", "/api/admin/media/episodes/episode%2F1/subtitle?version=7&series_version=9"],
+  ]);
+  for (const [, init] of calls.slice(0, 2)) {
+    expect(Array.from((init?.body as FormData).keys())).toEqual(["file"]);
+    expect((init?.body as FormData).get("file")).toBe(file);
+    expect(new Headers(init?.headers).has("x-media-byte-size")).toBe(false);
+  }
+  expect(calls[3][1]?.body).toBeUndefined();
+  expect(new Headers(calls[3][1]?.headers).get("x-csrf-token")).toBe("session-csrf");
 });
 
 // 管理上传测试中可主动触发进度和响应的模拟请求。

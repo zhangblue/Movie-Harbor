@@ -356,7 +356,7 @@ test('client multipart accepts an independent generated root but refuses its par
 });
 
 // 按媒体槽位发送声明头，海报和暂存入口即使收到标记为视频的文件也沿用原协议。
-test('media byte size follows the video slot and is omitted for posters', async t => {
+test('media byte size follows the video slot and is omitted for posters and subtitles', async t => {
   const { createMovieHarborClient } = await import('../src/services/movie-harbor-client.js');
   const declared: unknown[] = [];
   const { config, directory } = await fixture(t, async (req, res) => {
@@ -371,7 +371,45 @@ test('media byte size follows the video slot and is omitted for posters', async 
   await client.upload('/api/admin/media/episodes/id/video?version=1', file, 'image/png');
   await client.upload('/api/admin/media/movies/id/poster?version=1', file, 'video/mp4');
   await client.upload('/api/admin/media/posters/stage', file, 'image/png');
-  assert.deepEqual(declared, ['5', undefined, undefined]);
+  await client.upload('/api/admin/media/episodes/id/subtitle?version=1&series_version=2', file, 'text/vtt');
+  assert.deepEqual(declared, ['5', undefined, undefined, undefined]);
+});
+
+// 字幕走普通输入目录，不借用生成视频的目录授权，请求携带原始字节和正确 MIME。
+test('subtitle multipart preserves both formats and refuses the separate generated directory', async t => {
+  const { createMovieHarborClient } = await import('../src/services/movie-harbor-client.js');
+  const { mkdir } = await import('node:fs/promises');
+  const requests: Array<{ url: string | undefined; body: Buffer }> = [];
+  const { config, directory } = await fixture(t, async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({ url: req.url, body: Buffer.concat(chunks) });
+    res.end('{}');
+  });
+  const input = join(directory, 'input');
+  const generated = join(directory, 'generated');
+  await Promise.all([mkdir(input), mkdir(generated)]);
+  config.allowedRoots = [input];
+  config.generatedRoot = generated;
+  const path = '/api/admin/media/movies/id/subtitle?version=2';
+  const client = createMovieHarborClient(config);
+  for (const [extension, mimeType, contents] of [
+    ['vtt', 'text/vtt', '\ufeffWEBVTT\r\n\r\n00:00.000 --> 00:01.000\r\n字幕\r\n'],
+    ['ssa', 'text/x-ssa', '[Script Info]\r\nTitle: 字幕\r\nScriptType: v4.00\r\n'],
+  ] as const) {
+    const name = `source.${extension}`;
+    const bytes = Buffer.from(contents);
+    const source = join(input, name);
+    const output = join(generated, name);
+    await Promise.all([writeFile(source, bytes), writeFile(output, bytes)]);
+    await client.upload(path, await inspectAllowedFile(source, [input]), mimeType);
+    await assert.rejects(client.upload(path, await inspectAllowedFile(output, [generated]), mimeType), { code: 'file_changed' });
+    assert.equal(requests.length, 1);
+    const request = requests.pop();
+    assert.equal(request?.url, path);
+    assert.ok(request?.body.includes(Buffer.from(`name="file"; filename="${name}"\r\nContent-Type: ${mimeType}\r\n\r\n`)));
+    assert.ok(request.body.includes(bytes));
+  }
 });
 
 // 服务端仅在约定 HTTP 状态下提供可信容量、声明或提交不明错误码，其余正文均不应转发。

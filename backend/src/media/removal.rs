@@ -232,7 +232,8 @@ async fn is_referenced(
         .cond_where(
             Condition::any()
                 .add(Expr::col(movie::Column::PosterAssetId).eq(asset_id))
-                .add(Expr::col(movie::Column::VideoAssetId).eq(asset_id)),
+                .add(Expr::col(movie::Column::VideoAssetId).eq(asset_id))
+                .add(Expr::col(movie::Column::SubtitleAssetId).eq(asset_id)),
         )
         .to_owned();
     let series = Query::select()
@@ -243,7 +244,11 @@ async fn is_referenced(
     let episode = Query::select()
         .expr(Expr::value(1))
         .from(episode::Entity)
-        .and_where(Expr::col(episode::Column::VideoAssetId).eq(asset_id))
+        .cond_where(
+            Condition::any()
+                .add(Expr::col(episode::Column::VideoAssetId).eq(asset_id))
+                .add(Expr::col(episode::Column::SubtitleAssetId).eq(asset_id)),
+        )
         .to_owned();
     let staged_poster = Query::select()
         .expr(Expr::value(1))

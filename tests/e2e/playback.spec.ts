@@ -332,3 +332,197 @@ test("Caddy rejects unsafe original paths and external authorization probes", as
     }
   } finally { await api.dispose(); }
 });
+
+// 用正式播放器与 Caddy 验证默认字幕、切集后的轨道和仅管理员可用的附件下载。
+test("WebVTT tracks load in the player and admin media downloads use attachment ranges", async ({ browser, page, playwright, request }) => {
+  const admin = await AdminApi.login(playwright);
+  const adminBrowser = await browser.newContext({ storageState: await admin.request.storageState() });
+  const subtitle = {
+    name: "沿海字幕.vtt",
+    mimeType: "text/vtt",
+    buffer: Buffer.from("WEBVTT\n\n00:00:00.000 --> 00:00:00.300\n沿海来信\n"),
+  };
+  try {
+    const movie = await createMovieDraftWithMedia(admin, `Subtitled movie ${Date.now()}`, { synopsis: "Subtitle test", durationSeconds: 1 });
+    const editor = await adminBrowser.newPage();
+    await editor.goto(baseURL + "/admin/");
+    await editor.getByLabel("名称", { exact: true }).fill(movie.name);
+    await editor.getByRole("button", { name: "查询", exact: true }).click();
+    await editor.getByRole("row", { name: new RegExp(movie.name) }).getByRole("button", { name: "编辑", exact: true }).click();
+    await editor.getByLabel("字幕文件").setInputFiles({ ...subtitle, name: "unsupported.srt" });
+    await expect(editor.getByRole("button", { name: "发布", exact: true })).toBeDisabled();
+    await editor.getByRole("button", { name: "取消选择" }).click();
+    await expect(editor.getByRole("button", { name: "发布", exact: true })).toBeEnabled();
+    await editor.getByLabel("字幕文件").setInputFiles(subtitle);
+    await editor.getByRole("button", { name: "保存草稿" }).click();
+    await expect(editor.getByText(`已保存字幕：${subtitle.name}`)).toBeVisible();
+    const draft = await admin.get<Movie & { subtitle: { url: string } }>(`/api/admin/movies/${movie.id}`);
+    expect(draft.video?.id).toBe(movie.video?.id);
+    expect((await request.get(draft.subtitle.url)).status()).toBe(404);
+    await admin.write("post", `/api/admin/movies/${movie.id}/publish`, { version: draft.version });
+
+    await page.goto(`/movies/${movie.id}/play`);
+    await expect.poll(() => page.getByTestId("native-video").evaluate((video: HTMLVideoElement) => {
+      const track = video.textTracks[0];
+      return track?.mode === "showing" ? (track.cues?.[0] as VTTCue | undefined)?.text : undefined;
+    })).toBe("沿海来信");
+    await expect(page.locator("video track")).toHaveAttribute("src", draft.subtitle.url);
+    const subtitleResponse = await request.get(draft.subtitle.url);
+    expect(subtitleResponse.headers()["content-type"]).toMatch(/^text\/vtt(?:;|$)/i);
+    expect(await subtitleResponse.body()).toEqual(subtitle.buffer);
+    // 字幕暂时不可用时，原生视频仍能准备播放且保持暂停。
+    await page.route("**" + draft.subtitle.url, (route) => route.fulfill({ status: 404 }));
+    await page.reload();
+    await expect.poll(() => page.getByTestId("native-video").evaluate((element: HTMLVideoElement) =>
+      [element.readyState > 0, element.paused, element.error === null])).toEqual([true, true, true]);
+    await page.unroute("**" + draft.subtitle.url);
+
+    const download = draft.video!.url.replace("/media/", "/media/download/");
+    const subtitleDownload = draft.subtitle.url.replace("/media/", "/media/download/");
+    await expect(editor.getByRole("link", { name: "下载视频" })).toHaveAttribute("href", download);
+    await expect(editor.getByRole("link", { name: "下载字幕" })).toHaveAttribute("href", subtitleDownload);
+    expect((await request.get(download)).status()).toBe(404);
+    const videoRange = await admin.request.get(download, { headers: { Range: "bytes=0-1" } });
+    expect(videoRange.status()).toBe(206);
+    expect(videoRange.headers()["content-range"]).toMatch(/^bytes 0-1\/\d+$/);
+    expect(videoRange.headers()["content-disposition"]).toMatch(/^attachment;.*filename\*=UTF-8''/);
+    expect(await videoRange.body()).toEqual(video().buffer.subarray(0, 2));
+    const downloaded = await admin.request.get(subtitleDownload, {
+      headers: { "X-Movie-Harbor-Download-Disposition": "inline" },
+    });
+    expect(downloaded.headers()["content-disposition"]).toContain(`filename*=UTF-8''${encodeURIComponent(subtitle.name)}`);
+    expect(await downloaded.body()).toEqual(subtitle.buffer);
+
+    let series = await createSeriesDraftWithMedia(admin, `Subtitled series ${Date.now()}`, {
+      synopsis: "Subtitle test", seasonNumber: 1, episodeNumber: 1, episodeName: "First", durationSeconds: 1,
+    });
+    const season = series.seasons[0];
+    const first = season.episodes[0];
+    const episodesPath = `/api/admin/series/${series.id}/seasons/${season.id}/episodes`;
+    const firstUpload = await admin.upload<{ version: number; series_version: number }>(
+      `/api/admin/media/episodes/${first.id}/subtitle?version=${first.version}&series_version=${series.version}`, subtitle,
+    );
+    const firstPublished = await admin.write<{ series_version: number }>("post", `${episodesPath}/${first.id}/publish`, {
+      version: firstUpload.version, series_version: firstUpload.series_version,
+    });
+    series = await admin.write<Series>("post", `/api/admin/series/${series.id}/publish`, { version: firstPublished.series_version });
+    series = await admin.write<Series>("post", episodesPath, { version: series.version, number: 2, name: "Second" });
+    const second = series.seasons[0].episodes[1];
+    const secondUpdated = await admin.write<{ episode: { version: number }; series_version: number }>("patch", `${episodesPath}/${second.id}`, {
+      version: second.version, series_version: series.version, duration_seconds: 1,
+    });
+    const secondUploaded = await admin.upload<{ version: number; series_version: number }>(
+      `/api/admin/media/episodes/${second.id}/video?version=${secondUpdated.episode.version}&series_version=${secondUpdated.series_version}`, video(),
+    );
+    await admin.write("post", `${episodesPath}/${second.id}/publish`, {
+      version: secondUploaded.version, series_version: secondUploaded.series_version,
+    });
+    await page.goto(`/series/${series.id}/play/${first.id}`);
+    await expect(page.locator("video track")).toHaveCount(1);
+    const firstTrack = (await page.locator("video track").getAttribute("src"))!;
+    const episodeDownload = first.video!.url.replace("/media/", "/media/download/");
+    expect((await admin.request.head(episodeDownload)).headers()["content-disposition"]).toMatch(/^attachment;/);
+    expect((await request.get(episodeDownload)).status()).toBe(404);
+    // 同页切集使用新的视频轨道，原来的字幕不再挂载。
+    await page.getByRole("button", { name: /^下一集/ }).click();
+    await expect(page).toHaveURL(new RegExp(second.id + "$"));
+    await expect(page.locator("video track")).toHaveCount(0);
+
+    series = await admin.get<Series>(`/api/admin/series/${series.id}`);
+    await admin.setPrivacy("series", series, true);
+    expect((await request.get(firstTrack)).status()).toBe(404);
+    const viewerPassword = "subtitle-viewer-password";
+    const viewer = await admin.createUser(`subtitle-viewer-${Date.now()}`, viewerPassword);
+    expect((await page.request.post("/api/viewer/login", {
+      headers: { Origin: baseURL }, data: { username: viewer.username, password: viewerPassword },
+    })).status()).toBe(200);
+    expect((await page.request.get(firstTrack)).status()).toBe(200);
+    expect((await page.request.get(episodeDownload)).status()).toBe(404);
+    const viewerSession = await (await page.request.get("/api/viewer/session")).json();
+    await page.request.post("/api/viewer/logout", {
+      headers: { Origin: baseURL, "X-CSRF-Token": viewerSession.csrf_token },
+    });
+    expect((await page.request.get(firstTrack)).status()).toBe(404);
+  } finally {
+    await adminBrowser.close();
+    await admin.dispose();
+  }
+});
+
+// 验证 SSA 和 ASS 的中文样式通过真实 Worker 和 WASM 渲染，且下载原始文件。
+for (const format of ["ssa", "ass"] as const) {
+  test(`${format.toUpperCase()} subtitles render styled Chinese text on the existing player`, async ({ page, playwright, request }) => {
+    const admin = await AdminApi.login(playwright);
+    // 两种脚本用各自的原生样式字段设置同一种绿色，供截图核对。
+    const ssa = format === "ssa";
+    const styles = ssa ? `[V4 Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding
+Style: Default,Noto Sans SC,40,65280,65535,0,0,0,0,1,1,0,2,10,10,25,0,1` : `[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Noto Sans SC,40,&H0000FF00,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,25,1`;
+    const source = `[Script Info]
+ScriptType: ${ssa ? "v4.00" : "v4.00+"}
+PlayResX: 320
+PlayResY: 320
+
+${styles}
+
+[Events]
+Format: ${ssa ? "Marked" : "Layer"}, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: ${ssa ? "Marked=0" : "0"},0:00:00.00,0:00:00.38,Default,,0,0,0,,中文字幕
+`;
+    const subtitle = {
+      name: `中文样式.${format}`,
+      mimeType: `text/x-${format}`,
+      buffer: Buffer.from(source),
+    };
+    try {
+      const movie = await createMovieDraftWithMedia(admin, `${format} styled movie ${Date.now()}`, { synopsis: "Styled subtitles", durationSeconds: 1 });
+      const upload = await admin.upload<{ version: number; mime_type: string }>(
+        `/api/admin/media/movies/${movie.id}/subtitle?version=${movie.version}`, subtitle,
+      );
+      expect(upload.mime_type).toBe(subtitle.mimeType);
+      const draft = await admin.get<Movie & { subtitle: { url: string } }>(`/api/admin/movies/${movie.id}`);
+      expect((await request.get(draft.subtitle.url)).status()).toBe(404);
+      const download = await admin.request.get(draft.subtitle.url.replace("/media/", "/media/download/"));
+      expect(download.headers()["content-type"]?.split(";")[0]).toBe(subtitle.mimeType);
+      expect(await download.body()).toEqual(subtitle.buffer);
+      await admin.write("post", `/api/admin/movies/${movie.id}/publish`, { version: upload.version });
+
+      await page.goto(`/movies/${movie.id}/play`);
+      const player = page.getByTestId("native-video");
+      await expect(page.getByRole("button", { name: "隐藏字幕" })).toBeVisible();
+      await expect(player.locator("track")).toHaveCount(0);
+      const original = await request.get(draft.subtitle.url);
+      expect(original.headers()["content-type"]).toBe(`${subtitle.mimeType}; charset=utf-8`);
+      expect(await original.body()).toEqual(subtitle.buffer);
+      await player.evaluate(async (element: HTMLVideoElement) => {
+        element.muted = true;
+        element.loop = true;
+        await element.play();
+      });
+      const overlay = page.locator(".ssa-overlay canvas");
+      await expect(overlay).toBeAttached();
+      await expect.poll(async () => {
+        const screenshot = (await player.screenshot()).toString("base64");
+        return page.evaluate(async (encoded) => {
+          // 从播放器截图找样式指定的绿色文字，证明画布渲染了字幕而非仅创建 Worker。
+          const png = await (await fetch(`data:image/png;base64,${encoded}`)).blob();
+          const bitmap = await createImageBitmap(png);
+          const sampling = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+          sampling.drawImage(bitmap, 0, 0);
+          const { data } = sampling.getImageData(0, 0, bitmap.width, bitmap.height);
+          for (let i = 0; i < data.length; i += 4) {
+            if (data[i + 1] > 170 && data[i] < 75 && data[i + 2] < 75) return true;
+          }
+          return false;
+        }, screenshot);
+      }, { timeout: 15000 }).toBe(true);
+      await page.getByRole("button", { name: "隐藏字幕" }).click();
+      await expect(overlay).toHaveCount(0);
+      await expect(player).toHaveAttribute("controls");
+    } finally {
+      await admin.dispose();
+    }
+  });
+}

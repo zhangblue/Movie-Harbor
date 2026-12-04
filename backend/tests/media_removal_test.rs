@@ -965,3 +965,42 @@ async fn common_delete_commit_unknown_retains_manifest_until_database_state_reco
         }
     }
 }
+
+#[tokio::test]
+/// 验证 SSA 字幕接受现有持久清单协议并在旧关联保留时恢复原字节。
+async fn recover_restores_ssa_subtitle_referenced_by_a_movie() {
+    use sea_orm::ConnectionTrait;
+
+    let database = support::TestDatabase::migrated("removal_subtitle_recover").await;
+    let db = database.connection();
+    let (storage, root) = storage_fixture().await;
+    let bytes = b"[Script Info]\nScriptType: v4.00\n[Events]\n";
+    let file = registered_file(
+        root.as_ref(),
+        "subtitle/ab/ab000000000000000000000000000001.ssa",
+        bytes,
+    )
+    .await;
+    db.execute_unprepared(&format!(
+        "INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+         VALUES ('{}', '{}', 'original.ssa', 'text/x-ssa', {}, 'subtitle');
+         INSERT INTO movie (id, name, subtitle_asset_id) VALUES (gen_random_uuid(), 'Movie', '{}')",
+        file.asset_id,
+        file.storage_key,
+        bytes.len(),
+        file.asset_id,
+    ))
+    .await
+    .unwrap();
+    // 模拟进程在数据库写入前退出，启动时必须根据既有绑定恢复原文件。
+    drop(
+        removal::stage(&storage, "replace-media", std::slice::from_ref(&file))
+            .await
+            .unwrap(),
+    );
+    let path = root.as_ref().join(&file.storage_key);
+    assert!(!path.exists());
+    removal::recover(&db, &storage).await.unwrap();
+    assert_eq!(tokio::fs::read(path).await.unwrap(), bytes);
+    assert!(operation_directories(root.as_ref()).await.is_empty());
+}

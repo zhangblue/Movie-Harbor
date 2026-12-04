@@ -32,12 +32,12 @@ export function movie(overrides: Partial<MovieResponse> = {}): MovieResponse {
     status: "draft", version: 3, published_at: null, archived_at: null,
     created_at: "2026-09-01T00:00:00Z", updated_at: "2026-09-02T00:00:00Z", genres: [],
     poster: { id: "poster-1", url: "/media/poster.webp", local_path: "/media/poster.webp", original_name: "poster.webp", mime_type: "image/webp", byte_size: 1200 },
-    video: null, ...overrides,
+    video: null, subtitle: null, ...overrides,
   };
 }
 // 构造可覆盖字段的剧集数据，在剧集相关测试准备数据时调用。
 export function series(overrides: Partial<SeriesResponse> = {}): SeriesResponse {
-  const { duration_seconds: _duration, video: _video, ...base } = movie();
+  const { duration_seconds: _duration, video: _video, subtitle: _subtitle, ...base } = movie();
   return { ...base, id: "series-1", name: "长夜航线", status: "published", seasons: [], ...overrides };
 }
 // 构造统一内容列表行，在内容列表测试准备数据时调用。

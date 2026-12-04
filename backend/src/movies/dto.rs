@@ -144,6 +144,8 @@ pub struct MovieResponse {
     pub genres: Vec<GenreSummary>,
     pub poster: Option<MediaSummary>,
     pub video: Option<MediaSummary>,
+    /// 已绑定的可选字幕元数据，供后台展示文件和下载操作。
+    pub subtitle: Option<MediaSummary>,
 }
 
 impl MovieResponse {
@@ -153,6 +155,7 @@ impl MovieResponse {
         genres: Vec<genre::Model>,
         poster: Option<media_asset::Model>,
         video: Option<media_asset::Model>,
+        subtitle: Option<media_asset::Model>,
     ) -> Result<Self, DbErr> {
         Ok(Self {
             id: value.id.to_string(),
@@ -173,6 +176,9 @@ impl MovieResponse {
                 .transpose()?,
             video: video
                 .map(|asset| MediaSummary::try_from_asset(asset, "video"))
+                .transpose()?,
+            subtitle: subtitle
+                .map(|asset| MediaSummary::try_from_asset(asset, "subtitle"))
                 .transpose()?,
         })
     }

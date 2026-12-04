@@ -32,7 +32,7 @@ type VisibilitySnapshot = z.output<typeof apiContentVisibility>;
 type MaintenanceSnapshot = LifecycleSnapshot | VisibilitySnapshot;
 
 // 可直接交给协议调用方的固定错误消息、机器码和可核实的状态字段。
-class MaintenanceFailure extends Error {
+export class MaintenanceFailure extends Error {
   // 根据本地操作阶段设置安全说明，原始远端正文和凭据不进入结果。
   constructor(readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
     super(message);
@@ -193,7 +193,7 @@ const publishValidationReasons = {
 };
 
 // 读取并验证已确认内容后执行合法状态转换，逐步返回可核对的结果。
-export async function transitionContentLifecycle(input: unknown, client: MovieHarborClient): Promise<ToolResult> {
+export async function transitionContentLifecycle(input: unknown, client: MovieHarborClient, expectedSeriesVersion?: number) {
   const parsed = transitionContentLifecycleInput.parse(input);
   const path = parsed.content_type === 'episode'
     ? contentPath('series', parsed.series_id) + '/seasons/' + parsed.season_id + '/episodes/' + parsed.content_id
@@ -205,6 +205,10 @@ export async function transitionContentLifecycle(input: unknown, client: MovieHa
     : undefined;
   if (parsed.content_type === 'episode' && parent?.id !== parsed.series_id) {
     throw new MovieHarborClientError('invalid_response');
+  }
+  // 字幕流程先核对父剧集版本，转换时须继续使用同一确认快照。
+  if (expectedSeriesVersion !== undefined && parent?.version !== expectedSeriesVersion) {
+    throw new MovieHarborClientError('version_conflict', 409);
   }
   // 使用完整 UUID 层级读取单集；回查复用同一路径和归属校验，避免按名称另选目标。
   async function readLifecycle(): Promise<LifecycleSnapshot> {
