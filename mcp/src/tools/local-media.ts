@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
 import { inspectVideoInput, inspectVideoOutput, validatePosterInput, validatePosterOutput, convertVideoInput, convertVideoOutput, deleteGeneratedVideoInput, deleteGeneratedVideoOutput } from '../schemas/media.js';
 import { inspectVideo, validatePoster } from '../services/media-inspector.js';
 import { convertVideo, type ConversionDependencies } from '../services/video-converter.js';
@@ -33,7 +33,7 @@ export async function deleteGeneratedVideoTool(input: { path: string }, dependen
   return result(deleteGeneratedVideoOutput.parse({ path, deleted: true }));
 }
 // 构建服务器时注册本地检查、转换和清理工具。
-export function registerLocalMediaTools(server: McpServer, dependencies: LocalMediaDependencies) {
+export function registerLocalMediaTools(server: ToolRegistry, dependencies: LocalMediaDependencies) {
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
   // 注册 inspect_video：只读检查本地视频；网站上传校验仍为最终权威。
   server.registerTool('inspect_video', { description: '只读检查本地视频；网站上传校验仍为最终权威。', inputSchema: inspectVideoInput, outputSchema: inspectVideoOutput, annotations: readOnly }, input => inspectVideoTool(input, dependencies));

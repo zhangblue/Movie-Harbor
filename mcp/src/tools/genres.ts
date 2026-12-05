@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
 import { z } from 'zod';
 import type { MovieHarborClient } from '../services/movie-harbor-client.js';
 import { MovieHarborClientError } from '../services/error-mapper.js';
@@ -39,7 +39,7 @@ export async function createGenre(input: unknown, client: MovieHarborClient) {
   }
 }
 // 构建服务器时注册题材查询与创建工具。
-export function registerGenreTools(server: McpServer, client: MovieHarborClient) {
+export function registerGenreTools(server: ToolRegistry, client: MovieHarborClient) {
   // 注册 list_genres：只读列出全部启用及停用题材。
   server.registerTool('list_genres', { description: '只读列出全部启用及停用题材。', inputSchema: listGenresInput, outputSchema: listGenresOutput, annotations: readOnlyAnnotations }, input => listGenres(input, client));
   // 注册 create_genre：携带入库确认 confirmed: true 后创建题材，复用精确同名启用项；停用同名项须人工处理。

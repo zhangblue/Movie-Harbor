@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
 import type { MovieHarborClient } from '../services/movie-harbor-client.js';
 import { MovieHarborClientError } from '../services/error-mapper.js';
 import { validatePoster } from '../services/media-inspector.js';
@@ -45,7 +45,7 @@ export async function updateMovieMetadata(input: unknown, client: MovieHarborCli
     next_actions: movie.video ? ['replace_movie_video', 'transition_content_lifecycle'] : ['upload_movie_video'] }, '已更新电影元数据。');
 }
 // 构建服务器时注册海报和电影工具。
-export function registerMovieTools(server: McpServer, dependencies: MovieToolDependencies) {
+export function registerMovieTools(server: ToolRegistry, dependencies: MovieToolDependencies) {
   // 注册 stage_poster：携带入库确认 confirmed: true 后验证并暂存一个本地海报，返回有期限的创建 token。
   server.registerTool('stage_poster', { description: '携带入库确认 confirmed: true 后验证并暂存一个本地海报，返回有期限的创建 token。', inputSchema: stagePosterInput, outputSchema: stagePosterOutput, annotations: writeAnnotations }, input => stagePoster(input, dependencies));
   // 注册 create_movie：创建完整电影草稿；必须提供非空简介、年代、整数分钟时长、题材和暂存海报 token，并携带入库确认 confirmed: true；访问范围默认公开，可显式选择私密。

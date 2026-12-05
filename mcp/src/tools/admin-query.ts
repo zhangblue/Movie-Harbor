@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
 import {
   getSystemOverviewInput, getSystemOverviewOutput, listMissingVideosInput, listMissingVideosOutput,
 } from '../schemas/admin-maintenance.js';
@@ -41,7 +41,7 @@ export async function getSystemOverview(input: unknown, client: MovieHarborClien
 }
 
 // 在 MCP 服务器启动时注册管理端只读查询工具。
-export function registerAdminQueryTools(server: McpServer, client: MovieHarborClient): void {
+export function registerAdminQueryTools(server: ToolRegistry, client: MovieHarborClient): void {
   server.registerTool('list_missing_videos', {
     description: '查询缺视频的电影或剧集下的已有单集。传入 movie 或 series，每页 20 条；省略 page 时读取第 1 页。',
     inputSchema: listMissingVideosInput,

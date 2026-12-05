@@ -2,7 +2,7 @@
 
 [返回 README](../../README.md)
 
-Movie Harbor MCP 是运行在本机的 STDIO 服务。它让 Codex 用一组独立工具检查、转换和上传本地视频，创建电影或电视剧草稿，并在你再次确认后发布。视频按流上传，不会作为 Base64 或对话内容交给模型。
+Movie Harbor MCP 是部署在 Ubuntu 上的 Streamable HTTP 服务。它让 Codex 用一组独立工具检查、转换和上传本地视频，创建电影或电视剧草稿，并在你再次确认后发布。视频按流上传，不会作为 Base64 或对话内容交给模型。
 
 ## 可调用函数
 
@@ -98,53 +98,29 @@ Movie Harbor MCP 是运行在本机的 STDIO 服务。它让 Codex 用一组独�
 
 ## 安装与更新
 
-安装机器需要 Node.js、npm、Codex CLI、FFmpeg 和 FFprobe。先确认 Movie Harbor 服务已经部署且可以从本机访问，再在仓库根目录执行：
+服务目录为 `/home/zhangdi/works/movie_harbor/mcp-serve`。视频、海报和字幕统一放在同级的 `movie_tmp`。容器以只读方式挂载素材，转换文件和登记信息保存在服务目录下的 `state/`。
 
-```bash
-./mcp/install.sh
+在仓库根目录构建 Linux amd64 镜像，将镜像导入 Ubuntu 的 Docker。将 `mcp/compose.http.yml` 和 `mcp/config.http.env` 分别放到服务目录的 `compose.yml` 和 `config.env`。
+
+```sh
+docker buildx build --platform linux/amd64 --load -f mcp/Dockerfile.http -t movie-harbor-mcp:http .
+docker save movie-harbor-mcp:http | gzip | ssh ubuntu 'gzip -dc | docker load'
 ```
 
-脚本使用锁文件安装依赖并构建 MCP，然后通过 `codex mcp add` 注册全局服务。它只更新名为 `movie-harbor`、且确认属于当前仓库的条目，不会整体改写 Codex 配置，也不会覆盖其他工程的同名服务。
+在服务目录的 `.env` 中设置 `MOVIE_HARBOR_MCP_IMAGE` 为已导入的镜像标签。网站凭据写入权限为 0600 的 `credentials.env`，字段为 `MOVIE_HARBOR_MCP_API_KEY`。首次部署时，以 UID 1000 的服务用户创建 `state/generated`，然后运行 `docker compose up -d`。
 
-安装完成后可检查注册：
+服务仅监听 Ubuntu 的局域网地址。受信任局域网内的 Codex 客户端直接连接 `http://192.168.250.106:8082/mcp`。所有可连接此端点的设备均可调用管理工具。
 
-```bash
-codex mcp list
-codex mcp get movie-harbor --json
-```
-
-脚本不会自动重启 Docker Compose。请把输出的 SHA-256 摘要写入 Movie Harbor 部署环境中的 `MCP_API_KEY_SHA256`，自行重启 Movie Harbor，然后在 Codex 桌面版的 MCP servers 设置中重启 `movie-harbor`。不要把摘要误当作原始密钥。
-
-更新仓库中的 MCP 后，需要重新执行 `./mcp/install.sh` 安装新构建，再在 Codex 桌面版的 MCP servers 设置中重启 `movie-harbor`。
-
-## 独立密钥和本机配置
-
-MCP 使用独立于管理员登录的 Bearer 密钥。原始密钥仅保存在权限为 `0600` 的 `credentials.env`，普通配置只引用该文件；安装输出、Codex 启动参数和 Git 中都不应出现原始密钥。后端只保存其 SHA-256 摘要。
-
-默认配置目录是 `${XDG_CONFIG_HOME:-$HOME/.config}/movie-harbor-mcp`。默认允许读取 `/Users/zhangdi/Downloads`，可在运行安装脚本前通过 `MOVIE_HARBOR_MCP_ALLOWED_ROOTS_JSON` 指定其他绝对目录，例如：
-
-```bash
-MOVIE_HARBOR_MCP_ALLOWED_ROOTS_JSON='["/Volumes/Media/Incoming"]' ./mcp/install.sh
-```
-
-只把确实用于入库的目录加入允许列表。MCP 会解析真实路径，拒绝目录、非普通文件、符号链接逃逸和执行期间发生身份变化的文件。转换输出位于受控生成目录；上传明确成功后自动删除，上传失败或结果未知时保留以便重试，原视频永不删除。
-
-远程 Movie Harbor 可通过 `MOVIE_HARBOR_MCP_BASE_URL` 指定无凭据、无额外路径的 HTTP(S) 根地址。例如，服务运行在可信局域网主机 `192.168.1.20` 时：
-
-```bash
-MOVIE_HARBOR_MCP_BASE_URL='http://192.168.1.20:8080/' ./mcp/install.sh
-```
-
-正式环境或不可信网络应使用 HTTPS。只有明确可信的局域网才可使用 HTTP，并且服务端还需要按[部署指南](deployment.md)显式启用可信局域网 HTTP。安装器仍只显示摘要；请在远程部署端人工配置摘要并重新创建 API 容器，不要复制原始密钥到命令行或聊天中。
+客户端只需配置 URL。MCP 调用网站管理接口时使用 Ubuntu 上的专用凭据。仓库中的 `mcp/install.sh` 用于旧版 STDIO 安装。
 
 ## 在 Codex 中使用
 
-安装并重启 `movie-harbor` MCP 后，可以直接在 Codex 桌面版对话中提供本地文件路径。例如，上传一部电影：
+安装并重启 `movie-harbor` MCP 后，可以直接在 Codex 桌面版对话中提供 Ubuntu 上的文件绝对路径。例如，上传一部电影：
 
 ```text
-上传影片 /Users/me/Downloads/movie.mp4，
+上传影片 /home/zhangdi/works/movie_harbor/movie_tmp/movie.mp4，
 影片名称是：示例电影，
-海报是 /Users/me/Downloads/poster.webp
+海报是 /home/zhangdi/works/movie_harbor/movie_tmp/poster.webp
 ```
 
 Codex 会先执行只读检查：验证视频和海报、查询 Movie Harbor 中的同名内容、读取现有题材，并为未提供的年份、简介和题材查询可靠互联网来源。随后会展示完整入库计划，包括本地文件路径、视频兼容性、整数分钟时长、访问范围、元数据来源以及将要执行的创建或替换动作。
@@ -206,21 +182,7 @@ Codex 会先执行只读检查：验证视频和海报、查询 Movie Harbor 中
 
 ## 检查与故障排查
 
-使用以下命令确认全局 MCP 注册仍指向当前仓库构建和预期配置文件：
-
-```bash
-codex mcp get movie-harbor --json
-```
-
-如果重新部署后出现“认证失败，请检查 MCP 凭据”，通常是部署端的 `MCP_API_KEY_SHA256` 丢失或与本机原始密钥不匹配。重新执行 `./mcp/install.sh` 会复用安全保存的本机凭据并显示对应 SHA-256 摘要；将该摘要写入部署端 `.env`，然后重新创建 API 容器以加载新环境变量：
-
-```bash
-docker compose --env-file .env up -d --no-build --force-recreate api
-```
-
-最后在 Codex 桌面版的 MCP servers 设置中重启 `movie-harbor`。不要把 `credentials.env` 中的原始密钥打印到终端、写入部署端 `.env`、提交到 Git，或发送到对话中。普通的 `docker compose restart` 不会重新读取修改后的环境变量。
-
-如果本地文件提示“不在允许目录中”，请使用 `MOVIE_HARBOR_MCP_ALLOWED_ROOTS_JSON` 重新运行安装器，并只加入确实用于入库的绝对目录。视频格式不兼容时应按转换确认流程处理，不要通过放宽服务端媒体校验绕过安全检查。
+在 Ubuntu 的服务目录运行 `docker compose ps` 和 `docker compose logs --tail 30` 检查容器。从局域网客户端省略令牌调用 `tools/list` 应成功。连接失败时检查局域网连通性和 Ubuntu 监听端口；工具能列出但网站查询提示认证失败时，核对服务目录中的网站凭据和后端的 `MCP_API_KEY_SHA256`。文件校验失败时，确认素材位于 Ubuntu 的 `movie_tmp` 中，且容器用户有权限读取。
 
 ## 入库要求
 
