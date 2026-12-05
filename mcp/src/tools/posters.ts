@@ -1,4 +1,5 @@
-import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
+import type { CallToolResult } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
 import {
   apiContentPosterDetail,
@@ -179,7 +180,7 @@ async function posterResult(input: unknown, dependencies: PosterToolDependencies
 }
 
 // 构建服务器时注册需要明确确认的电影和整剧海报维护工具。
-export function registerPosterTools(server: McpServer, dependencies: PosterToolDependencies): void {
+export function registerPosterTools(server: ToolRegistry, dependencies: PosterToolDependencies): void {
   server.registerTool('set_content_poster', {
     description: '经用户明确确认后，为电影或整剧草稿补传或替换本地海报。替换会永久移除旧海报。此工具不允许删除海报。非草稿先显式调用 transition_content_lifecycle 转草稿。',
     inputSchema: setContentPosterInput,

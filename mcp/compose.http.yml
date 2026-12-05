@@ -1,0 +1,15 @@
+services:
+  mcp:
+    image: ${MOVIE_HARBOR_MCP_IMAGE:?set the deployed image tag}
+    restart: unless-stopped
+    init: true
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    volumes:
+      - ./config.env:/run/movie-harbor-mcp/config.env:ro
+      - ./state:/var/lib/movie-harbor-mcp
+      - ./credentials.env:/var/lib/movie-harbor-mcp/credentials.env:ro
+      - /home/zhangdi/works/movie_harbor/movie_tmp:/home/zhangdi/works/movie_harbor/movie_tmp:ro

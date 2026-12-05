@@ -1,5 +1,5 @@
 import { assertEpisodeIdentity } from '../schemas/episode-identity.js';
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
 import type { MovieHarborClient } from '../services/movie-harbor-client.js';
 import { MovieHarborClientError } from '../services/error-mapper.js';
 import { parseApi, writeAnnotations, toolResult, contentResult, roundedDurationSeconds } from '../schemas/common.js';
@@ -77,7 +77,7 @@ export async function updateEpisodeMetadata(input: unknown, client: MovieHarborC
     next_actions: episode.video ? ['replace_episode_video', 'transition_content_lifecycle'] : ['upload_episode_video'] }, '已更新单集元数据。');
 }
 // 构建服务器时注册剧集、季和单集工具。
-export function registerSeriesTools(server: McpServer, client: MovieHarborClient) {
+export function registerSeriesTools(server: ToolRegistry, client: MovieHarborClient) {
   // 注册 create_series：创建完整剧集草稿，必须提供非空简介、年代、题材和暂存海报 token，并携带入库确认 confirmed: true；访问范围默认公开，可显式选择私密；不隐式创建季或单集。
   server.registerTool('create_series', { description: '创建完整剧集草稿，必须提供非空简介、年代、题材和暂存海报 token，并携带入库确认 confirmed: true；访问范围默认公开，可显式选择私密；不隐式创建季或单集。', inputSchema: createSeriesInput, outputSchema: createSeriesOutput, annotations: writeAnnotations }, input => createSeries(input, client));
   // 注册 create_season：按剧集 ID 和版本显式创建一个季，必须携带入库确认 confirmed: true；访问范围继承整剧；已归档剧集停止并由管理员处理。

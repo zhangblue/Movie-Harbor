@@ -1,5 +1,6 @@
 import { assertEpisodeIdentity } from '../schemas/episode-identity.js';
-import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
+import type { CallToolResult } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
 import {
   apiContentLifecycle,
@@ -334,7 +335,7 @@ async function maintenanceResult(operation: Promise<ToolResult>): Promise<CallTo
 }
 
 // 构建服务器时统一注册访问范围和生命周期工具，分别接收用户确认。
-export function registerContentMaintenanceTools(server: McpServer, client: MovieHarborClient): void {
+export function registerContentMaintenanceTools(server: ToolRegistry, client: MovieHarborClient): void {
   server.registerTool('set_content_visibility', {
     description: '经用户明确确认后修改电影或整剧访问范围；传入目标的当前版本。',
     inputSchema: setContentVisibilityInput,
@@ -348,7 +349,7 @@ export function registerContentMaintenanceTools(server: McpServer, client: Movie
     inputSchema: batchPublishInput,
     outputSchema: batchPublishOutput,
     annotations: destructiveAnnotations,
-  }, (input, context) => batchPublishContent(input, client, context.mcpReq.signal));
+  }, (input, signal) => batchPublishContent(input, client, signal));
 
   server.registerTool('transition_content_lifecycle', {
     description: '经用户明确确认后发布、归档或转草稿。发布需要单独确认；单集和父剧集分别操作。已发布内容转草稿时先归档，操作前须说明下线影响。',

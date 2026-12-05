@@ -1,0 +1,20 @@
+FROM node:24-alpine AS build
+WORKDIR /app/mcp
+COPY mcp/package*.json ./
+RUN npm ci --ignore-scripts
+COPY mcp/src ./src
+COPY mcp/tsconfig.json ./
+COPY tools/http /app/tools/http
+RUN npm run build && npm prune --omit=dev --ignore-scripts
+
+FROM node:24-alpine
+RUN apk add --no-cache ffmpeg
+WORKDIR /app
+COPY --from=build /app/mcp/dist ./mcp/dist
+COPY --from=build /app/mcp/node_modules ./mcp/node_modules
+COPY mcp/package.json ./mcp/package.json
+COPY tools/http ./tools/http
+COPY tools/video-conversion ./tools/video-conversion
+USER 1000:1000
+ENV MOVIE_HARBOR_MCP_CONFIG=/run/movie-harbor-mcp/config.env
+CMD ["node","mcp/dist/http.js"]

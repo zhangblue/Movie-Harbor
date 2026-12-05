@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
 import { z } from 'zod';
 import type { MovieHarborClient } from '../services/movie-harbor-client.js';
 import { MovieHarborClientError } from '../services/error-mapper.js';
@@ -52,7 +52,7 @@ export async function getSeriesStructure(input: unknown, client: MovieHarborClie
     : `已读取剧集结构，共 ${series.seasons.length} 季。`);
 }
 // 构建服务器时注册内容查询工具。
-export function registerCatalogTools(server: McpServer, client: MovieHarborClient) {
+export function registerCatalogTools(server: ToolRegistry, client: MovieHarborClient) {
   // 注册 search_movies：按名称查询电影候选；仅 trim 与大小写用于精确标记，不自动选择或合并。
   server.registerTool('search_movies', { description: '按名称查询电影候选；仅 trim 与大小写用于精确标记，不自动选择或合并。', inputSchema: searchMoviesInput, outputSchema: searchMoviesOutput, annotations: readOnlyAnnotations }, input => searchMovies(input, client));
   // 注册 search_series：按名称查询剧集候选；仅 trim 与大小写用于精确标记，不自动选择或合并。

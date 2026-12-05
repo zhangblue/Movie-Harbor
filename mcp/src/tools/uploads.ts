@@ -1,7 +1,10 @@
 import { assertEpisodeIdentity } from '../schemas/episode-identity.js';
-import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
+import type { CallToolResult } from '@modelcontextprotocol/server';
 import { extname, isAbsolute, relative, sep } from 'node:path';
 import { z } from 'zod';
+import { tool } from 'langchain';
+import { Annotation, StateGraph, START, END } from '@langchain/langgraph';
 import { id, confirmed, parseApi, positiveInt, toolResult, version, writeAnnotations, destructiveAnnotations } from '../schemas/common.js';
 import { getSystemOverviewOutput } from '../schemas/admin-maintenance.js';
 import { apiEpisodeEnvelope, apiMovie } from '../schemas/content.js';
@@ -155,6 +158,20 @@ async function cleanupAfterUpload(path: string, generated: boolean, dependencies
 // 描述上传前校验通过的视频及元数据。
 type CheckedVideo = Awaited<ReturnType<typeof checkedVideo>>;
 
+// 将文件检查和实时容量核验编排为只读工作流。所有写入仍由确认后的调用方执行一次。
+async function prepareVideo(path: string, dependencies: UploadDependencies) {
+  const state = Annotation.Root({ path: Annotation<string>(), checked: Annotation<CheckedVideo>() });
+  const capacity = tool(async ({bytes}) => {
+    await requireUploadCapacity(bytes, dependencies.client);
+    return 'ok';
+  }, { name:'verify_upload_capacity', description:'按已检查文件的实际大小核验可写空间', schema:z.object({bytes:z.number().int().nonnegative()}) });
+  const workflow = new StateGraph(state)
+    .addNode('inspect', async ({path}) => ({checked:await checkedVideo(path, dependencies)}))
+    .addNode('capacity', async ({checked}) => { await capacity.invoke({bytes:checked.file.identity.size}); return {}; })
+    .addEdge(START, 'inspect').addEdge('inspect', 'capacity').addEdge('capacity', END).compile();
+  return (await workflow.invoke({path})).checked;
+}
+
 // 上传可能已进入提交阶段时保留结果不确定性，并提示调用方复查对应媒体与版本。
 function uploadWriteError(error: unknown, media: '视频' | '字幕', generated = false) {
   const known = error instanceof MovieHarborClientError ? error : undefined;
@@ -198,9 +215,7 @@ async function uploadFile<T>(checked: CheckedVideo, endpoint: string, dependenci
 export async function uploadMovieVideo(input: unknown, dependencies: UploadDependencies, replace = false) {
   const parsed = (replace ? replaceMovieVideoInput : uploadMovieVideoInput).parse(input);
   // 本地兼容性先通过才查询远端；远端草稿、版本与替换意图全部匹配后才上传。
-  const checked = await checkedVideo(parsed.path, dependencies);
-  // 概览采样只能提前拒绝，服务端会在媒体锁内按同一文件大小做最终复核。
-  await requireUploadCapacity(checked.file.identity.size, dependencies.client);
+  const checked = await prepareVideo(parsed.path, dependencies);
   const movie = parseApi(apiMovie, await dependencies.client.json('GET', `/api/admin/movies/${parsed.movie_id}`));
   if (movie.id !== parsed.movie_id) throw new MovieHarborClientError('invalid_response');
   assertDraftTarget(movie, parsed.version);
@@ -224,9 +239,7 @@ export async function uploadMovieVideo(input: unknown, dependencies: UploadDepen
 export async function uploadEpisodeVideo(input: unknown, dependencies: UploadDependencies, replace = false) {
   const parsed = (replace ? replaceEpisodeVideoInput : uploadEpisodeVideoInput).parse(input);
   // 先拒绝不兼容本地文件，再确认目标单集归属和版本，避免写入错误层级。
-  const checked = await checkedVideo(parsed.path, dependencies);
-  // 概览采样只能提前拒绝，服务端会在媒体锁内按同一文件大小做最终复核。
-  await requireUploadCapacity(checked.file.identity.size, dependencies.client);
+  const checked = await prepareVideo(parsed.path, dependencies);
   const detailPath = `/api/admin/series/${parsed.series_id}/seasons/${parsed.season_id}/episodes/${parsed.episode_id}`;
   const envelope = parseApi(apiEpisodeEnvelope, await dependencies.client.json('GET', detailPath));
   const episode = envelope.episode;
@@ -389,7 +402,7 @@ async function uploadResult(operation: Promise<ReturnType<typeof toolResult>>): 
 }
 
 // 构建服务器时注册上传和明确替换工具。
-export function registerUploadTools(server: McpServer, dependencies: UploadDependencies) {
+export function registerUploadTools(server: ToolRegistry, dependencies: UploadDependencies) {
   // 注册 upload_movie_video：携带入库确认 confirmed: true 后向空电影视频槽流式上传兼容文件；发布仍需独立确认。
   server.registerTool('upload_movie_video', { description:'携带入库确认 confirmed: true 后向空电影视频槽流式上传兼容文件；发布仍需独立确认。',inputSchema:uploadMovieVideoInput,outputSchema:movieUploadOutput,annotations:writeAnnotations }, input => uploadResult(uploadMovieVideo(input, dependencies)));
   // 注册 replace_movie_video：携带入库确认 confirmed: true 后流式替换电影视频，入库计划必须列明替换副作用；发布仍需独立确认。

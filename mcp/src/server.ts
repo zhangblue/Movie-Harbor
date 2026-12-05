@@ -1,3 +1,4 @@
+import { ToolRegistry } from './tool-workflow.js';
 import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -39,22 +40,35 @@ const instructions = [
 ].join('\n');
 
 // 创建服务器时注册各组工具与操作说明。
-export function buildServer(services: Services): McpServer {
-  const server=new McpServer({name:'movie-harbor',version:'0.1.0'},{instructions});
-  registerLocalMediaTools(server,services);
-  registerCatalogTools(server,services.client);
+function compileTools(services: Services) {
+  const registry = new ToolRegistry();
+  registerLocalMediaTools(registry,services);
+  registerCatalogTools(registry,services.client);
   // 缺视频查询和系统概览各使用一个管理端只读接口，直接返回后端结果。
-  registerAdminQueryTools(server, services.client);
-  registerGenreTools(server,services.client);
-  registerMovieTools(server,{client:services.client,allowedRoots:services.config.allowedRoots});
-  registerSeriesTools(server,services.client);
+  registerAdminQueryTools(registry, services.client);
+  registerGenreTools(registry,services.client);
+  registerMovieTools(registry,{client:services.client,allowedRoots:services.config.allowedRoots});
+  registerSeriesTools(registry,services.client);
   // 电影和剧集共用一个简介修改工具，必要时自动转换生命周期并保留草稿。
-  registerSynopsisTools(server,services.client);
-  registerUploadTools(server,services);
+  registerSynopsisTools(registry,services.client);
+  registerUploadTools(registry,services);
   // 入库完成后只提示下一步，实际发布或修改范围由用户独立确认后执行。
-  registerContentMaintenanceTools(server,services.client);
+  registerContentMaintenanceTools(registry,services.client);
   // 已有内容的海报走直接上传入口，按版本保护草稿槽位；创建内容继续使用暂存令牌。
-  registerPosterTools(server, { client: services.client, allowedRoots: services.config.allowedRoots });
+  registerPosterTools(registry, { client: services.client, allowedRoots: services.config.allowedRoots });
+  return registry.compile();
+}
+
+const workflows = new WeakMap<Services, ReturnType<typeof compileTools>>();
+
+export function buildServer(services: Services): McpServer {
+  const server = new McpServer({name:'movie-harbor',version:'0.1.0'},{instructions});
+  let attach = workflows.get(services);
+  if (!attach) {
+    attach = compileTools(services);
+    workflows.set(services, attach);
+  }
+  attach(server);
   return server;
 }
 

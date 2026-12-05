@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { ToolRegistry } from '../tool-workflow.js';
 import { contentResult, parseApi, toolResult, writeAnnotations } from '../schemas/common.js';
 import { apiMovieWithSynopsis, apiSeriesWithSynopsis, updateContentSynopsisInput } from '../schemas/content.js';
 import { MovieHarborClientError, type MovieHarborClient } from '../services/movie-harbor-client.js';
@@ -122,7 +122,7 @@ export async function updateContentSynopsis(input: unknown, client: MovieHarborC
 }
 
 // 构建服务器时只注册一个电影和剧集共用的简介修改工具。
-export function registerSynopsisTools(server: McpServer, client: MovieHarborClient) {
+export function registerSynopsisTools(server: ToolRegistry, client: MovieHarborClient) {
   // 注册 update_content_synopsis：必要时自动归档并转草稿，只修改简介且不重新发布。
   server.registerTool('update_content_synopsis', {
     description: '修改电影或剧集简介；已发布内容自动归档并转草稿，已归档内容自动转草稿，完成后保持草稿状态。',
