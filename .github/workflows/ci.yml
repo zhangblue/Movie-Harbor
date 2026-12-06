@@ -32,16 +32,18 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            mcp/package-lock.json
+          cache-dependency-path: package-lock.json
+      - name: 安装 Python 依赖管理工具
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv-tools"
+          "$RUNNER_TEMP/uv-tools/bin/pip" install uv==0.12.11
+          echo "$RUNNER_TEMP/uv-tools/bin" >> "$GITHUB_PATH"
       - name: 校验工作流语法与表达式
         # 只读挂载仓库；校验失败立即中止，防止提交无法执行的工作流。
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -shellcheck=""
       - name: 按锁文件安装依赖
         run: |
           npm ci
-          npm ci --prefix mcp
       - name: 根契约、发布工具与 E2E 安全规则
         # 限制并发文件数，避免小型 runner 同时启动大量构建与信号测试子进程。
         run: node --test --test-concurrency=2 tests/*.test.mjs tests/e2e/run-safety.test.mjs
@@ -104,13 +106,15 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            mcp/package-lock.json
+          cache-dependency-path: package-lock.json
+      - name: 安装 Python 依赖管理工具
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv-tools"
+          "$RUNNER_TEMP/uv-tools/bin/pip" install uv==0.12.11
+          echo "$RUNNER_TEMP/uv-tools/bin" >> "$GITHUB_PATH"
       - name: 安装测试依赖
         run: |
           npm ci
-          npm ci --prefix mcp
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           npx playwright install --with-deps chromium

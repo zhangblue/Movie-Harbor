@@ -15,23 +15,25 @@ repo_root=$(CDPATH= cd -P "$script_dir/.." && pwd) || fail "无法定位 Movie H
 for required_file in \
   "$repo_root/.env.example" \
   "$repo_root/docker-compose.yml" \
-  "$script_dir/package.json" \
-  "$script_dir/package-lock.json" \
-  "$script_dir/src/server.ts"
+  "$script_dir/pyproject.toml" \
+  "$script_dir/uv.lock" \
+  "$script_dir/__main__.py" \
+  "$script_dir/movie_harbor/server.py"
 do
   [ -f "$required_file" ] && [ ! -L "$required_file" ] || fail "当前目录不是完整且安全的 Movie Harbor 仓库"
 done
 
-for command_name in node npm codex ffmpeg ffprobe
+for command_name in node uv codex ffmpeg ffprobe
 do
   command -v "$command_name" >/dev/null 2>&1 || fail "缺少必需命令：$command_name"
 done
 
-printf '%s\n' '正在安装锁定依赖并构建 Movie Harbor MCP…'
-npm ci --prefix "$script_dir" || fail "npm ci 失败，未修改 Codex 注册"
-npm run build --prefix "$script_dir" || fail "MCP 构建失败，未修改 Codex 注册"
-entry="$script_dir/dist/server.js"
-[ -f "$entry" ] && [ ! -L "$entry" ] || fail "构建未生成安全的 dist/server.js"
+printf '%s\n' '正在按锁文件准备 Movie Harbor MCP 的 Python 运行环境…'
+entry="$script_dir/.venv/bin/python"
+# 绑定到仓库自己的虚拟环境，保证 Codex 在任意目录启动都使用已同步的依赖。
+UV_PROJECT_ENVIRONMENT="$script_dir/.venv" uv sync --locked --project "$script_dir" || fail "Python 依赖安装失败，未修改 Codex 注册"
+[ -x "$entry" ] || fail "未生成 Python 虚拟环境"
+"$entry" "$script_dir" --help >/dev/null || fail "Python 入口验证失败，未修改 Codex 注册"
 
 config_base=${MOVIE_HARBOR_MCP_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/movie-harbor-mcp}
 case "$config_base" in
@@ -62,7 +64,7 @@ case "$existing_count" in
       verified_config_file="$config_base/config.env"
     fi
     rollback_snapshot=$(node -e '
-const {spawnSync}=require("node:child_process");const [entry,config]=process.argv.slice(1);
+const {spawnSync}=require("node:child_process");const [entry,root,config]=process.argv.slice(1);
 const result=spawnSync("codex",["mcp","get","movie-harbor","--json"],{encoding:"utf8",maxBuffer:1024*1024});
 try{
   if(result.error||result.status!==0)throw new Error();
@@ -71,6 +73,10 @@ try{
   const exactKeys=(value,allowed)=>value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).every(key=>allowed.includes(key));
   // 验证旧注册参数时排除控制字符，避免恢复时引入非法值。
   const clean=value=>typeof value==="string"&&!/[\0\r\n]/.test(value);
+  // 旧版与新版都必须精确匹配本仓库的命令、参数和配置路径。
+  const args=transport&&transport.args;
+  const owned=Array.isArray(args)&&((transport.command==="node"&&args.length===1&&args[0]===root+"/dist/server.js")||
+    (transport.command===entry&&args.length===2&&args[0]===root&&args[1]==="--stdio"));
   if(!exactKeys(item,["name","enabled","disabled_reason","transport","startup_timeout_sec","tool_timeout_sec","enabled_tools","disabled_tools","auth_status"])||
      item.name!=="movie-harbor"||item.enabled!==true||
      (item.disabled_reason!==undefined&&item.disabled_reason!==null)||
@@ -79,14 +85,13 @@ try{
      (item.enabled_tools!==undefined&&item.enabled_tools!==null)||
      (item.disabled_tools!==undefined&&item.disabled_tools!==null)||
      !exactKeys(transport,["type","command","args","env","env_vars","cwd"])||
-     transport.type!=="stdio"||transport.command!=="node"||!clean(transport.command)||
-     !Array.isArray(transport.args)||transport.args.length!==1||transport.args[0]!==entry||!clean(transport.args[0])||
+     transport.type!=="stdio"||!owned||!clean(transport.command)||!args.every(clean)||
      !exactKeys(env,["MOVIE_HARBOR_MCP_CONFIG"])||env.MOVIE_HARBOR_MCP_CONFIG!==config||!clean(env.MOVIE_HARBOR_MCP_CONFIG)||
      (transport.env_vars!==undefined&&(!Array.isArray(transport.env_vars)||transport.env_vars.length!==0))||
      (transport.cwd!==undefined&&transport.cwd!==null))throw new Error();
   process.stdout.write(Buffer.from(JSON.stringify({command:transport.command,args:transport.args,env}),"utf8").toString("base64"));
 }catch{console.error("同名 movie-harbor MCP 不属于当前仓库，或包含无法无损恢复的配置，拒绝覆盖");process.exit(1);}
-' "$entry" "$verified_config_file") || fail "已有同名 MCP 无法安全更新"
+' "$entry" "$script_dir" "$verified_config_file") || fail "已有同名 MCP 无法安全更新"
     # 内存中仅保留已验证且可通过命令完整重建的字段。
     # 原始注册 JSON 可能含敏感数据，不写日志或落盘。
     ;;
@@ -205,13 +210,13 @@ fi
 # 新注册完成后重新读取并确认命令与配置路径属于当前安装。
 verify_registration() {
   node -e '
-const {spawnSync}=require("node:child_process");const [entry,config]=process.argv.slice(1);
+const {spawnSync}=require("node:child_process");const [entry,root,config]=process.argv.slice(1);
 const result=spawnSync("codex",["mcp","get","movie-harbor","--json"],{encoding:"utf8",maxBuffer:1024*1024});
-try{if(result.error||result.status!==0)throw new Error();const item=JSON.parse(result.stdout),transport=item&&item.transport,env=transport&&transport.env;if(item.name!=="movie-harbor"||item.enabled!==true||!transport||transport.type!=="stdio"||transport.command!=="node"||!Array.isArray(transport.args)||transport.args.length!==1||transport.args[0]!==entry||!env||Object.keys(env).length!==1||env.MOVIE_HARBOR_MCP_CONFIG!==config)throw new Error();}catch{console.error("Codex MCP 注册验证失败");process.exit(1);}
-' "$entry" "$config_file"
+try{if(result.error||result.status!==0)throw new Error();const item=JSON.parse(result.stdout),transport=item&&item.transport,env=transport&&transport.env;if(item.name!=="movie-harbor"||item.enabled!==true||!transport||transport.type!=="stdio"||transport.command!==entry||!Array.isArray(transport.args)||transport.args.length!==2||transport.args[0]!==root||transport.args[1]!=="--stdio"||!env||Object.keys(env).length!==1||env.MOVIE_HARBOR_MCP_CONFIG!==config)throw new Error();}catch{console.error("Codex MCP 注册验证失败");process.exit(1);}
+' "$entry" "$script_dir" "$config_file"
 }
 
-new_snapshot=$(node -e 'const [entry,config]=process.argv.slice(1);process.stdout.write(Buffer.from(JSON.stringify({command:"node",args:[entry],env:{MOVIE_HARBOR_MCP_CONFIG:config}}),"utf8").toString("base64"));' "$entry" "$config_file") || fail "无法准备 MCP 注册事务"
+new_snapshot=$(node -e 'const [entry,root,config]=process.argv.slice(1);process.stdout.write(Buffer.from(JSON.stringify({command:entry,args:[root,"--stdio"],env:{MOVIE_HARBOR_MCP_CONFIG:config}}),"utf8").toString("base64"));' "$entry" "$script_dir" "$config_file") || fail "无法准备 MCP 注册事务"
 
 # 回滚时只清理与预期快照一致的注册，避免删除其他项目的同名服务。
 cleanup_registration() {
@@ -309,7 +314,7 @@ if [ "$existing_count" = 1 ]; then
   fi
 fi
 
-if ! codex mcp add movie-harbor --env "MOVIE_HARBOR_MCP_CONFIG=$config_file" -- node "$entry"; then
+if ! codex mcp add movie-harbor --env "MOVIE_HARBOR_MCP_CONFIG=$config_file" -- "$entry" "$script_dir" --stdio; then
   rollback_after_failure "Codex MCP 注册失败"
 fi
 if ! verify_registration; then

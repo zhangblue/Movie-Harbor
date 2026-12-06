@@ -6,7 +6,7 @@
 
 ## 开发与验收
 
-源码开发需要 Rust stable（支持 Rust 2024 edition）、Node.js 24、npm、Docker Engine 和 Docker Compose v2。首次进入仓库先安装前端依赖并启动隔离测试数据库：
+源码开发需要 Rust stable（支持 Rust 2024 edition）、Node.js 24、npm、Docker Engine 和 Docker Compose v2。运行 MCP 与完整 E2E 还需要 Python 3.11–3.14、uv（CI 使用 0.12.11）和 FFmpeg。首次进入仓库先安装前端依赖并启动隔离测试数据库。
 
 ```bash
 npm install
@@ -21,6 +21,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/movie_harbor_test cargo test --workspace
 npm test --workspaces
 npm run build --workspaces
+npm run test:mcp
+npm run build:mcp
 ```
 
 旧版测试曾在中断时遗留按测试套件命名的 schema。确认没有 Movie Harbor 测试正在运行后，可用 `psql "$TEST_DATABASE_URL" -f backend/tests/cleanup_test_schemas.sql` 仅清理本项目已知前缀的遗留 schema；脚本不会匹配其他项目或普通业务 schema。
@@ -42,7 +44,7 @@ npm run test:e2e
 
 检查分为三个独立任务：
 
-- **前端、MCP 与工具契约**：使用 Node.js 24，按两个锁文件安装依赖，校验工作流，运行根 Node 契约（含半离线发布工具和 E2E 安全规则）、全部前端与共享包测试和构建，以及 MCP 测试和构建。
+- **前端、MCP 与工具契约**：使用 Node.js 24 按根目录的 npm 锁文件安装前端依赖，并用 uv 按 `mcp/uv.lock` 准备 Python 环境。校验工作流，运行根 Node 契约（含半离线发布工具和 E2E 安全规则）、全部前端与共享包测试和构建，以及 MCP 测试和构建。
 - **Rust 与 PostgreSQL**：使用与后端镜像一致的 Rust 1.91.0，运行格式、Clippy 和全部 Rust 测试；临时 PostgreSQL 17 服务提供真实事务、迁移与约束验证。
 - **隔离 Compose 与浏览器验收**：安装 FFmpeg 和 Chromium，执行现有 `npm run test:e2e`，覆盖跨服务流程及重启持久化。数据库、媒体和凭据由 runner 在本轮隔离目录生成。
 

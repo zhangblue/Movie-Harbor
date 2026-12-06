@@ -96,6 +96,27 @@ Movie Harbor MCP 是部署在 Ubuntu 上的 Streamable HTTP 服务。它让 Code
 
 创建内容及视频上传前必须先确认完整入库计划；转换、入库和发布分别确认。公开草稿在发布前仍不可见。电影时长使用整数分钟；单集工具接收整数秒，写入时取整为整分钟对应的秒数。通用视频探测和转换保留秒数，所有写操作仍须遵守草稿编辑、版本校验和媒体独占约束。
 
+## 从一条调用学习 Python 实现
+
+可以先跟读 `list_genres`。这个只读工具的输入是空对象，网站响应是一组题材，最容易观察每一步的数据变化。
+
+1. [server.py](../../mcp/movie_harbor/server.py) 中的 `call_tool` 收到名称和参数。客户端调用时的 `{}` 在 Python 中是一个空字典。
+2. [workflow.py](../../mcp/movie_harbor/workflow.py) 的 `compile_workflow` 在启动时为每个工具建立一个 LangGraph 节点。调用时 `state["name"]` 决定进入哪个节点，LangChain 工具通过 `await` 等待对应的业务函数完成。
+3. [content_catalog.py](../../mcp/movie_harbor/content_catalog.py) 中的 `list_genres` 调用 `read_genres`。它通过 [client.py](../../mcp/movie_harbor/client.py) 向网站发送 `GET /api/admin/genres`。只有这个下游请求携带网站密钥。
+4. `result` 将题材列表放进 `structuredContent`，把中文摘要放进 `content`。工作流核对结果的字段后，协议层将两者返回给客户端。可在 [test_transport.py](../../mcp/python_tests/test_transport.py) 中观察空题材列表的完整往返，无需访问生产网站。
+
+理解这条路径后，再阅读 [media.py](../../mcp/movie_harbor/media.py) 的上传流程和 [lifecycle.py](../../mcp/movie_harbor/lifecycle.py) 的版本检查。前者说明怎样逐块发送文件；后者说明为什么写入前要读取内容状态，及写入结果不确定时应如何回查。
+
+在仓库根目录运行以下命令，安装锁定的依赖并执行 Python 测试。媒体测试用到 FFmpeg 和 FFprobe。
+
+```sh
+cd mcp
+uv sync --locked --python 3.12
+uv run --locked python -m unittest discover -s python_tests -v
+```
+
+本次迁移固定 LangChain 1.5.2、LangGraph 1.2.25 和 Python MCP SDK 2.3.0。直接依赖在 `pyproject.toml` 中声明，间接依赖和下载校验值保存在 `uv.lock` 中。
+
 ## 安装与更新
 
 服务目录为 `/home/zhangdi/works/movie_harbor/mcp-serve`。视频、海报和字幕统一放在同级的 `movie_tmp`。容器以只读方式挂载素材，转换文件和登记信息保存在服务目录下的 `state/`。
@@ -111,7 +132,7 @@ docker save movie-harbor-mcp:http | gzip | ssh ubuntu 'gzip -dc | docker load'
 
 服务仅监听 Ubuntu 的局域网地址。受信任局域网内的 Codex 客户端直接连接 `http://192.168.250.106:8082/mcp`。所有可连接此端点的设备均可调用管理工具。
 
-客户端只需配置 URL。MCP 调用网站管理接口时使用 Ubuntu 上的专用凭据。仓库中的 `mcp/install.sh` 用于旧版 STDIO 安装。
+客户端只需配置 URL。MCP 调用网站管理接口时使用 Ubuntu 上的专用凭据。需要本机 STDIO 模式时，`mcp/install.sh` 注册同一套 Python 工具。安装阶段使用 Node、uv、Codex CLI、FFmpeg 和 FFprobe，Ubuntu HTTP 容器只运行 Python 与媒体工具。
 
 ## 在 Codex 中使用
 
