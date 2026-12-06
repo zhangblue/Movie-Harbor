@@ -19,3 +19,5 @@ playwright-report/
 .idea/
 /.openidea/
 /.team/
+/mcp/.venv/
+__pycache__/

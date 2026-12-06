@@ -11,7 +11,7 @@ Codex、Cline 等客户端通过局域网直连 `http://192.168.250.106:8082/mcp
 
 ## 准备和交付
 
-1. 核对用户要部署的代码版本，并在该版本上构建和运行 MCP 测试。在 Ubuntu 服务目录用 `docker compose ps` 核对服务，记录当前镜像标签与镜像 ID，以及本次需要修改的配置项，供回滚使用。若服务目录尚未初始化，依据仓库的 `docs/guides/codex-mcp.md` 配置；网站管理密钥仅从获授权的来源获取。
+1. 核对用户要部署的代码版本，并在该版本的 `mcp/` 下用 `uv sync --locked --python 3.12` 安装依赖，再运行 `uv run --locked python -m unittest discover -s python_tests -v`。媒体相关用例需要 FFmpeg 和 FFprobe。在 Ubuntu 服务目录用 `docker compose ps` 核对服务，记录当前镜像标签与镜像 ID，以及本次需要修改的配置项，供回滚使用。若服务目录尚未初始化，依据仓库的 `docs/guides/codex-mcp.md` 配置；网站管理密钥仅从获授权的来源获取。
 2. 从仓库根目录用 `mcp/Dockerfile.http` 构建 Linux AMD64 镜像。为每个不同的构建使用唯一标签，保留运行中镜像和上一个可回滚版本。可用以下管道直接传输镜像，避免在任一端生成镜像压缩包。在支持 pipefail 的 shell 内运行，先将 IMAGE 设置为本次完整标签。
 
    ```bash

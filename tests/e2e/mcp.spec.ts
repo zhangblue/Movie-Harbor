@@ -19,7 +19,8 @@ if (!runDir || !configPath || !rawKey) throw new Error("MCP E2E requires isolate
 
 const workspaceRoot = process.cwd();
 const canonicalRunDir = realpathSync(runDir);
-const entry = resolve(workspaceRoot, "mcp/dist/server.js");
+const mcpRoot = resolve(workspaceRoot, "mcp");
+const python = resolve(mcpRoot, ".venv/bin/python");
 const posterPath = resolve(runDir, "mcp-poster.png");
 const compatibleVideoPath = resolve(runDir, "sample.mp4");
 const incompatibleVideoPath = resolve(runDir, "mcp-incompatible.mkv");
@@ -89,7 +90,7 @@ async function callError(name: string, args: Record<string, JsonValue>) {
 
 // 启动 MCP 前验证配置和环境目录隔离，随后建立测试连接。
 test.beforeAll(async () => {
-  expect(existsSync(entry)).toBe(true);
+  expect(existsSync(python)).toBe(true);
   expect(Object.keys(childEnvironment).sort()).toEqual([...isolatedEnvironmentVariables, "MOVIE_HARBOR_MCP_CONFIG", "PATH"].sort());
   expect(isInsideRunDir(configPath), "MCP config must be isolated inside E2E_RUN_DIR").toBe(true);
   for (const variable of isolatedEnvironmentVariables) {
@@ -98,9 +99,9 @@ test.beforeAll(async () => {
   }
   client = new Client({ name: "movie-harbor-e2e", version: "1.0.0" });
   transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [entry],
-    cwd: workspaceRoot,
+    command: python,
+    args: ["-m", "movie_harbor.server", "--stdio"],
+    cwd: mcpRoot,
     env: childEnvironment,
     stderr: "pipe",
   });

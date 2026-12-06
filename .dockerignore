@@ -11,3 +11,6 @@ tests/e2e/.generated
 demo
 docs
 .superpowers
+
+**/.venv
+**/__pycache__

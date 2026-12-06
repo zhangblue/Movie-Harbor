@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -23,11 +23,8 @@ function localMarkdownTargets(file) {
 
 // 验证MCP 指南说明全部注册工具，README 只链接至指南。
 test("MCP guide explains every registered tool and README only links to the guide", () => {
-  const toolsDirectory = path.join(projectRoot, "mcp/src/tools");
-  const registered = readdirSync(toolsDirectory)
-    .filter((name) => name.endsWith(".ts"))
-    .flatMap((name) => [...readFileSync(path.join(toolsDirectory, name), "utf8")
-      .matchAll(/registerTool\(['"]([^'"]+)['"]/g)].map((match) => match[1]));
+  const catalog = JSON.parse(readFileSync(path.join(projectRoot, "mcp/movie_harbor/tools.json"), "utf8"));
+  const registered = catalog.map(tool => tool.name);
   assert.ok(registered.length > 0);
   const readme = readFileSync(readmePath, "utf8");
   const guide = readFileSync(path.join(projectRoot, "docs/guides/codex-mcp.md"), "utf8");
