@@ -162,10 +162,16 @@ test("MCP creates, uploads and independently publishes private movie and series"
   // 在填充槽位前精确定位新建电影，防止误把剧集或已有视频的内容列入上传计划。
   const missingMovies = await call("list_missing_videos", { content_type: "movie" });
   expect(missingMovies.items).toContainEqual(expect.objectContaining({ movie_id: movie.id, version: movie.version }));
+  // 两条音轨的声道配置不同，首次上传由 MCP 自动转换且保持原文件。
+  const multitrackPath = resolve(canonicalRunDir, "multitrack.mp4");
+  const originalMultitrack = readFileSync(multitrackPath);
   const movieUpload = await call("upload_movie_video", {
-    movie_id: movie.id, version: movie.version, path: compatibleVideoPath, confirmed: true,
+    movie_id: movie.id, version: movie.version, path: multitrackPath,
   });
-  expect(movieUpload).toMatchObject({ generated_file_deleted: false, next_actions: ["transition_content_lifecycle"] });
+  expect(movieUpload).toMatchObject({
+    audio_normalized: true, generated_file_deleted: true, next_actions: ["transition_content_lifecycle"],
+  });
+  expect(readFileSync(multitrackPath)).toEqual(originalMultitrack);
   const movieSubtitle = await call("upload_movie_subtitle", {
     movie_id: movie.id, version: movieUpload.version, path: subtitlePath, confirmed: true,
   });
@@ -202,7 +208,7 @@ test("MCP creates, uploads and independently publishes private movie and series"
   }));
   const episodeUpload = await call("upload_episode_video", {
     series_id: series.id, season_id: season.season_id, episode_id: episode.id,
-    version: episode.version, path: compatibleVideoPath, confirmed: true,
+    version: episode.version, path: compatibleVideoPath,
   });
   const episodeSubtitle = await call("upload_episode_subtitle", {
     series_id: series.id, season_id: season.season_id, episode_id: episode.id,

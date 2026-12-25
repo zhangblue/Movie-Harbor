@@ -101,7 +101,7 @@ class WebsiteClient:
     async def upload(self, path, fields, file):
         """从已检查的文件句柄流式上传，区分文件改变与可能已经写入的情况。"""
         # 上传系统仅需要基本文件名，不能透露服务器的整个目录结构。
-        name = file.real_path.name
+        name = file.upload_name or file.real_path.name
         if fields or re.search(r'[\r\n"\\\x00/]', name) or not re.fullmatch(r"[\w.+-]+/[\w.+-]+", file.mime_type):
             raise ToolError("file_changed")
         # multipart 边界分隔表单内的文件，声明的请求长度也要包括头和尾。

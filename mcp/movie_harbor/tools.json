@@ -2529,7 +2529,7 @@
   },
   {
     "name": "upload_movie_video",
-    "description": "携带入库确认 confirmed: true 后向空电影视频槽流式上传兼容文件；发布仍需独立确认。",
+    "description": "向空草稿视频槽上传明确指定的文件。自动检查多音轨，发现不兼容时转换、校验后再上传，期间告知用户，无需另行确认。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2547,14 +2547,14 @@
         },
         "confirmed": {
           "type": "boolean",
-          "const": true
+          "const": true,
+          "description": "兼容旧调用，可省略。"
         }
       },
       "required": [
         "movie_id",
         "version",
-        "path",
-        "confirmed"
+        "path"
       ],
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false
@@ -2601,6 +2601,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "audio_normalized": {
+          "type": "boolean",
+          "description": "本次上传前是否自动统一了多音轨编码"
         }
       },
       "required": [
@@ -2611,7 +2615,8 @@
         "byte_size",
         "generated_file_deleted",
         "retained_generated_path",
-        "next_actions"
+        "next_actions",
+        "audio_normalized"
       ],
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false
@@ -2624,7 +2629,7 @@
   },
   {
     "name": "replace_movie_video",
-    "description": "携带入库确认 confirmed: true 后流式替换电影视频，入库计划必须列明替换副作用；发布仍需独立确认。",
+    "description": "携带入库确认 confirmed: true 后流式替换电影视频，入库计划必须列明替换副作用；发布仍需独立确认。替换过程中自动检查、转换不兼容的多音轨并告知用户，无需再次确认音轨处理。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2696,6 +2701,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "audio_normalized": {
+          "type": "boolean",
+          "description": "本次上传前是否自动统一了多音轨编码"
         }
       },
       "required": [
@@ -2706,7 +2715,8 @@
         "byte_size",
         "generated_file_deleted",
         "retained_generated_path",
-        "next_actions"
+        "next_actions",
+        "audio_normalized"
       ],
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false
@@ -2719,7 +2729,7 @@
   },
   {
     "name": "upload_episode_video",
-    "description": "携带入库确认 confirmed: true 后向空单集视频槽流式上传兼容文件；发布仍需独立确认。",
+    "description": "向空草稿视频槽上传明确指定的文件。自动检查多音轨，发现不兼容时转换、校验后再上传，期间告知用户，无需另行确认。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2745,7 +2755,8 @@
         },
         "confirmed": {
           "type": "boolean",
-          "const": true
+          "const": true,
+          "description": "兼容旧调用，可省略。"
         }
       },
       "required": [
@@ -2753,8 +2764,7 @@
         "season_id",
         "episode_id",
         "version",
-        "path",
-        "confirmed"
+        "path"
       ],
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false
@@ -2806,6 +2816,10 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
+        },
+        "audio_normalized": {
+          "type": "boolean",
+          "description": "本次上传前是否自动统一了多音轨编码"
         }
       },
       "required": [
@@ -2817,7 +2831,8 @@
         "generated_file_deleted",
         "retained_generated_path",
         "next_actions",
-        "series_version"
+        "series_version",
+        "audio_normalized"
       ],
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false
@@ -2830,7 +2845,7 @@
   },
   {
     "name": "replace_episode_video",
-    "description": "携带入库确认 confirmed: true 后流式替换单集视频，入库计划必须列明替换副作用；发布仍需独立确认。",
+    "description": "携带入库确认 confirmed: true 后流式替换单集视频，入库计划必须列明替换副作用；发布仍需独立确认。替换过程中自动检查、转换不兼容的多音轨并告知用户，无需再次确认音轨处理。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2917,6 +2932,10 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
+        },
+        "audio_normalized": {
+          "type": "boolean",
+          "description": "本次上传前是否自动统一了多音轨编码"
         }
       },
       "required": [
@@ -2928,7 +2947,8 @@
         "generated_file_deleted",
         "retained_generated_path",
         "next_actions",
-        "series_version"
+        "series_version",
+        "audio_normalized"
       ],
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false
