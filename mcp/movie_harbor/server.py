@@ -12,7 +12,7 @@ from mcp.server.stdio import stdio_server
 from starlette.responses import Response
 
 from .client import WebsiteClient
-from .common import ToolError
+from .common import ToolError, tool_progress
 from .config import Config, load_config
 from .contracts import CATALOG, INSTRUCTIONS
 from .workflow import compile_workflow
@@ -53,7 +53,11 @@ def build_server(context):
             if params.name not in names:
                 raise ToolError("validation_error", "未注册的工具名称")
             # await 等待异步 I/O，等待期间服务器仍可处理另一个客户端的请求。
-            state = await graph.ainvoke({"name": params.name, "args": params.arguments or {}})
+            progress = tool_progress.set(request_context.session.report_progress)
+            try:
+                state = await graph.ainvoke({"name": params.name, "args": params.arguments or {}})
+            finally:
+                tool_progress.reset(progress)
             # state 是本次执行的状态字典，结果存放在约定的 result 键中。
             return types.CallToolResult.model_validate(state["result"])
         except ToolError as exc:

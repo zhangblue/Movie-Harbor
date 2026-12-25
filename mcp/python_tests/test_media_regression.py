@@ -53,6 +53,15 @@ class MediaRegressionTests(unittest.IsolatedAsyncioTestCase):
                            ("-disposition:s:0", "forced"), ("-map_chapters", "0")):
             self.assertEqual(args[args.index(key) + 1], value)
 
+    def test_equal_displayed_surround_channels_can_hide_an_incompatible_configuration(self):
+        """同为 AAC-LC 5.1，标准声道码和 PCE 也要识别为需转换。"""
+        surround = dict(type="audio", codec="aac", profile="LC", sample_rate="48000",
+                        channels=6, channel_layout="5.1", extradata="\n00000000: 11b0 56e5 00  ...\n")
+        pce = dict(surround, extradata="\n00000000: 1180 04c8 0500 0108  ...\n")
+        self.assertFalse(media_video.needs_audio_normalization([surround, dict(surround)]))
+        self.assertTrue(media_video.needs_audio_normalization([surround, pce]))
+        self.assertFalse(media_video.needs_audio_normalization([pce]))
+
     async def test_probe_failure_explains_inspection_without_echoing_details(self):
         """探测失败提供单步诊断，原始错误中的媒体标签不外泄。"""
         path = self.source / "普通视频.mp4"
@@ -74,8 +83,9 @@ class MediaRegressionTests(unittest.IsolatedAsyncioTestCase):
               patch.object(media, "require_capacity", new=AsyncMock())):
             for path, expected, actual in ((self.source / ".." / "output" / generated.name, True, generated),
                                             (self.output / ".." / "source" / file.name, False, file)):
-                checked, is_generated = await media.prepare_file(str(path), self.ctx, subtitle=False)
+                checked, is_generated, preparation = await media.prepare_file(str(path), self.ctx, subtitle=False)
                 self.assertEqual(is_generated, expected)
+                self.assertIsNone(preparation)
                 self.assertEqual(checked.real_path, actual)
 
     def test_invalid_registry_numbers_block_all_updates(self):

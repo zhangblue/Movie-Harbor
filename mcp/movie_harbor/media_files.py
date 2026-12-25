@@ -28,6 +28,7 @@ class CheckedFile:
     roots: tuple
     original: os.stat_result
     mime_type: str = ""
+    upload_name: str | None = None
 
     @property
     def size(self):

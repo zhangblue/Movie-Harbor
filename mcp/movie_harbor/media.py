@@ -6,10 +6,10 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from .common import ToolError, result
+from .common import ToolError, result, tool_progress
 from .content_api import identifier, media, nullable, number, obj, parse_content, parse_episode_envelope, require, status
 from .media_files import check_file, check_poster, delete_generated, generated_root
-from .media_video import convert, inspect_video
+from .media_video import convert, inspect_video, needs_audio_normalization, normalize_audio
 
 
 def confirmed(args):
@@ -176,6 +176,7 @@ async def prepare_file(path, ctx, subtitle):
     normalized = Path(os.path.normpath(path))
     generated = not subtitle and normalized.is_relative_to(root)
     file = check_file(path, [generated_root(ctx.config)] if generated else ctx.config.allowed_roots)
+    preparation = None
     if subtitle:
         file.mime_type = {".vtt": "text/vtt", ".ssa": "text/x-ssa", ".ass": "text/x-ass"}.get(file.real_path.suffix.lower())
         if not file.mime_type:
@@ -183,14 +184,24 @@ async def prepare_file(path, ctx, subtitle):
         if file.size == 0 or file.size > 5 * 1024 * 1024:
             raise ToolError("validation_error", "字幕文件不能为空且不能超过 5 MiB")
     else:
-        inspected, _ = await inspect_video(file)
-        if not inspected["compatibility"]["accepted"] or inspected["container"] not in ("mp4", "webm"):
-            raise ToolError("validation_error", "视频格式不符合网站要求，请先调用 convert_video 并单独确认转换")
-        file.mime_type = "video/" + inspected["container"]
-        # 探测视频需要时间，在查询剩余容量之前，再核对磁盘上的文件是否发生变化。
-        file.revalidate()
-        await require_capacity(file, ctx)
-    return file, generated
+        inspected, tracks = await inspect_video(file)
+        if needs_audio_normalization(tracks):
+            # 转换可能耗时，先把计划交给调用方核对草稿和版本，稍后按副本大小校验容量。
+            preparation = inspected, tracks
+        else:
+            if not inspected["compatibility"]["accepted"] or inspected["container"] not in ("mp4", "webm"):
+                raise ToolError("validation_error", "视频格式不符合网站要求，请先调用 convert_video 并单独确认转换")
+            file.mime_type = "video/" + inspected["container"]
+            file.revalidate()
+            await require_capacity(file, ctx)
+    return file, generated, preparation
+
+
+async def notify_audio(step, message):
+    """客户端请求进度时，在转换和上传各阶段主动发送说明。"""
+    report = tool_progress.get()
+    if report is not None:
+        await report(step, 3, message)
 
 
 async def read_target(args, kind, ctx, subtitle):
@@ -216,11 +227,12 @@ async def read_target(args, kind, ctx, subtitle):
 
 async def upload(args, ctx, *, kind, subtitle=False, replace=False):
     """核对明确的首次上传/替换意图，上传一次并复核回执后才清理生成文件。"""
-    confirmed(args)
+    if subtitle or replace:
+        confirmed(args)
     if subtitle:
         replace = args.get("replace", False)
         args = {k: v.lower() if k.endswith("_id") else v for k, v in args.items()}
-    file, generated = await prepare_file(args["path"], ctx, subtitle)
+    file, generated, preparation = await prepare_file(args["path"], ctx, subtitle)
     target, series_version = await read_target(args, kind, ctx, subtitle)
     version = target["version"]
     if not subtitle and target["status"] == "archived":
@@ -241,6 +253,20 @@ async def upload(args, ctx, *, kind, subtitle=False, replace=False):
             action = "replace" if existing else "upload"
             message = f"目标{'已有' if existing else '没有'}视频，请改用 {action}_{kind}_video"
         raise ToolError("validation_error", message)
+    audio_normalized = preparation is not None
+    if audio_normalized:
+        await notify_audio(1, "检测到多音轨编码配置不兼容，正在生成兼容副本，原文件会保留。")
+        upload_name = file.real_path.with_suffix(".mp4").name
+        file = await normalize_audio(file, ctx.config, *preparation)
+        generated = True
+        file.mime_type = "video/mp4"
+        file.upload_name = upload_name
+        try:
+            await require_capacity(file, ctx)
+        except ToolError as exc:
+            exc.details["retained_generated_path"] = str(file.real_path)
+            raise
+        await notify_audio(2, "多音轨转换和校验已完成，正在上传兼容副本。")
     transitioned = False
     if subtitle and target["status"] != "draft":
         from .lifecycle import transition
@@ -283,19 +309,24 @@ async def upload(args, ctx, *, kind, subtitle=False, replace=False):
         if transitioned:
             message = "目标已转为草稿。" + message
         if generated:
+            details["retained_generated_path"] = str(file.real_path)
             message += " 生成文件已保留，请核对目标后再决定是否重试。"
         raise ToolError(code, message, details) from exc
     data["id"] = target["id"]
     if not subtitle:
         # 只有回执完全一致才删除已登记的生成文件，原始媒体永远保留。
-        data.update(generated_file_deleted=False, retained_generated_path=None, next_actions=["transition_content_lifecycle"])
+        data.update(audio_normalized=audio_normalized, generated_file_deleted=False,
+                    retained_generated_path=None, next_actions=["transition_content_lifecycle"])
         if generated:
             try:
                 await asyncio.to_thread(delete_generated, str(file.real_path), ctx.config)
                 data["generated_file_deleted"] = True
             except (OSError, ToolError):
                 data["retained_generated_path"] = str(file.real_path)
-    return result(data, ("目标已转为草稿。" if transitioned else "") + label + ("已替换。" if replace else "已上传。") + "发布仍需单独确认。")
+    prefix = "目标已转为草稿。" if transitioned else ""
+    if audio_normalized:
+        prefix += "已校验并统一多音轨编码，原文件已保留。"
+    return result(data, prefix + label + ("已替换。" if replace else "已上传。") + "发布仍需单独确认。")
 
 
 # 每个注册项保留原工具名称，两个视频入口显式区分空槽上传和永久替换。
