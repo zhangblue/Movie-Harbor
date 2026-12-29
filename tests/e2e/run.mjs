@@ -154,7 +154,8 @@ try {
     } catch (error) {
       throw new Error(`E2E bind cleanup failed; preserved stopped project ${project} and run directory ${isolatedRun.runDir}`, { cause: error });
     }
-    run("docker", [...compose, "down", "--volumes", "--remove-orphans"]);
+    // 仅随本轮 Compose 项目删除自动命名的构建镜像，保留共享的基础镜像。
+    run("docker", [...compose, "down", "--volumes", "--remove-orphans", "--rmi", "local"]);
     cleanupE2ERun(isolatedRun);
   }
 }
