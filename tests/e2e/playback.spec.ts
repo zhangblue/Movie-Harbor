@@ -1,6 +1,100 @@
 import { expect, test } from "@playwright/test";
 import { request as rawRequest } from "node:http";
-import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createPublishableSeries, createSeriesDraftWithMedia, video, type Movie, type Series } from "./helpers";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { AdminApi, baseURL, createMovieDraftWithMedia, createPublishableMovie, createPublishableSeries, createSeriesDraftWithMedia, mediaFileSize, video, type Movie, type Series } from "./helpers";
+
+// 播放已入库的双轨 MP4，确认控制栏选轨、私密访问和媒体删除覆盖真实分段。
+test("Artplayer switches alternate HLS audio and preserves the original upload", async ({ page, playwright }) => {
+  const admin = await AdminApi.login(playwright);
+  try {
+    let movie = await createMovieDraftWithMedia(admin, `Multitrack ${Date.now()}`, {
+      synopsis: "HLS double audio fixture", durationSeconds: 13, includePoster: false,
+    });
+    const buffer = readFileSync(resolve(process.env.E2E_RUN_DIR!, "multitrack.mp4"));
+    const upload = await admin.upload<{ version: number }>(`/api/admin/media/movies/${movie.id}/video?version=${movie.version}`, {
+      name: "multitrack.mp4", mimeType: "video/mp4", buffer,
+    });
+    movie = await admin.write<Movie>("post", `/api/admin/movies/${movie.id}/publish`, { version: upload.version });
+    const original = movie.video!.url;
+    const manifest = `${original}.hls-v1/master.m3u8`;
+    const segment = `${original}.hls-v1/segment_2_00000.m4s`;
+    const cached = `/media/.hls-v1/${original.slice("/media/".length)}/master.m3u8`;
+    await page.goto(`/movies/${movie.id}/play`);
+    const player = page.getByTestId("native-video");
+    await expect.poll(async () => (await page.request.get(manifest)).status()).toBe(200);
+    expect(mediaFileSize(cached)).toBeGreaterThan(0);
+    expect((await page.request.get(cached)).status()).toBe(404);
+    // 两条源音轨分别是立体声和单声道。浏览器切换时收到相同的 AAC 解码配置。
+    const configs: string[] = [];
+    for (const track of [1, 2]) {
+      const init = await page.request.get(`${original}.hls-v1/init_${track}.mp4`);
+      expect(init.ok()).toBe(true);
+      const config = execFileSync("ffprobe", [
+        "-v", "error", "-select_streams", "a", "-show_data",
+        "-show_entries", "stream=codec_name,sample_rate,channels,channel_layout,extradata", "-of", "json", "pipe:0",
+      ], { input: await init.body(), encoding: "utf8" });
+      configs.push(config);
+    }
+    expect(configs[0]).toContain("extradata");
+    expect(configs[1]).toBe(configs[0]);
+    const audio = page.getByRole("button", { name: /音轨/ }).first();
+    await expect(audio).toBeVisible();
+    await expect.poll(() => player.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    await player.evaluate(async (element: HTMLVideoElement) => {
+      element.muted = true;
+      await element.play();
+    });
+    await expect.poll(() => player.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.1);
+    await player.hover();
+    await audio.click();
+    const chinese = page.getByRole("button", { name: "中文 · 音轨 2" });
+    const changed = page.waitForResponse(response => response.url().includes(`${original}.hls-v1/segment_2_`) && response.ok());
+    await chinese.click();
+    await changed;
+    await expect(audio).toHaveAccessibleName(/当前中文/);
+    await expect.poll(() => player.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.1);
+    expect(await (await admin.request.get(`/media/download/${original.slice("/media/".length)}`)).body()).toEqual(buffer);
+
+    movie = await admin.setPrivacy("movies", movie, true);
+    for (const resource of [original, manifest, segment]) {
+      expect((await page.request.get(resource)).status()).toBe(404);
+      const permitted = await admin.request.get(resource);
+      expect(permitted.status()).toBe(200);
+      expect(permitted.headers()["cache-control"]).toContain("no-store");
+    }
+    const archived = await admin.write<Movie>("post", `/api/admin/movies/${movie.id}/archive`, { version: movie.version });
+    await admin.write("delete", `/api/admin/movies/${movie.id}`, { version: archived.version });
+    expect(() => mediaFileSize(cached)).toThrow(/No such file/);
+  } finally {
+    await admin.dispose();
+  }
+});
+
+// 只含一条具名音轨的原片，控制栏直接显示名称而不切换播放源。
+test("shows the single audio track label on the original MP4", async ({ page, playwright }) => {
+  const admin = await AdminApi.login(playwright);
+  try {
+    let movie = await createMovieDraftWithMedia(admin, `Single audio ${Date.now()}`, {
+      synopsis: "Named single audio fixture", durationSeconds: 13, includePoster: false,
+    });
+    const buffer = readFileSync(resolve(process.env.E2E_RUN_DIR!, "single-audio.mp4"));
+    const upload = await admin.upload<{ version: number }>(`/api/admin/media/movies/${movie.id}/video?version=${movie.version}`, {
+      name: "single-audio.mp4", mimeType: "video/mp4", buffer,
+    });
+    movie = await admin.write<Movie>("post", `/api/admin/movies/${movie.id}/publish`, { version: upload.version });
+    const original = movie.video!.url;
+    await page.goto(`/movies/${movie.id}/play`);
+    const labels = page.locator(".mh-audio-control");
+    await expect(labels.getByText("音轨 · English Commentary", { exact: true })).toBeVisible();
+    await expect(labels.getByRole("button")).toHaveCount(0);
+    await expect(page.getByTestId("native-video")).toHaveAttribute("src", original);
+    expect((await page.request.get(`${original}.hls-v1/master.m3u8`)).status()).toBe(404);
+  } finally {
+    await admin.dispose();
+  }
+});
 
 // 验证详情和播放页在窄屏上仍把返回链接排在标题右侧，并保留原有导航目的地。
 test("detail and playback place the back link right of the title", async ({ page, playwright }) => {
@@ -520,7 +614,7 @@ Dialogue: ${ssa ? "Marked=0" : "0"},0:00:00.00,0:00:00.38,Default,,0,0,0,,中文
       }, { timeout: 15000 }).toBe(true);
       await page.getByRole("button", { name: "隐藏字幕" }).click();
       await expect(overlay).toHaveCount(0);
-      await expect(player).toHaveAttribute("controls");
+      await expect(page.locator(".art-video-player")).toBeVisible();
     } finally {
       await admin.dispose();
     }

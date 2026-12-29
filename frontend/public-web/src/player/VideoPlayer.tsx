@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { completeProgress, clearProgress, getProgress, saveProgress, type PlaybackContentKey } from "./progressStore";
 import { useViewer } from "../auth/ViewerContext";
 import { usePlaybackRecovery } from "./usePlaybackRecovery";
+import { mountArtPlayback, type ArtPlayback } from "./artPlayback";
 import { isStyledSubtitle, StyledSubtitle } from "./StyledSubtitle";
 
 // 由电影或剧集播放页渲染视频并选择原生字幕或 JASSUB 渲染，协调播放状态与本地进度。
@@ -17,6 +18,8 @@ export function VideoPlayer({ contentKey, src, subtitleUrl, title, viewerId, ser
 }) {
   const { syncProgress, authenticated, validate } = useViewer();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const artPlayback = useRef<ArtPlayback | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const styledSubtitleUrl = isStyledSubtitle(subtitleUrl) ? subtitleUrl : undefined;
   const lastSavedAt = useRef(Date.now());
@@ -66,7 +69,10 @@ export function VideoPlayer({ contentKey, src, subtitleUrl, title, viewerId, ser
   // 手动重试先保存位置，再交给恢复流程复核权限；真正 load 前才登记待恢复位置。
   const retryPlayback = () => {
     captureRecoveryPosition();
-    recovery.retry(() => { restorePosition.current = lastPosition.current; });
+    recovery.retry(
+      () => { restorePosition.current = lastPosition.current; },
+      () => { if (!artPlayback.current?.fallback()) videoRef.current?.load(); },
+    );
   };
 
   // 在元数据可用且选择继续播放时恢复保存位置，并限制在视频时长内。
@@ -75,10 +81,20 @@ export function VideoPlayer({ contentKey, src, subtitleUrl, title, viewerId, ser
     video.currentTime = Math.max(0, Math.min(savedProgress.current.position, video.duration));
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const video = videoRef.current;
     // 开发环境重复执行 Effect 时恢复已清理的视频源，使播放器可继续加载。
     if (video && video.getAttribute("src") !== src) video.setAttribute("src", src);
+    const container = containerRef.current;
+    if (!video || !container) return;
+    // 同一媒体元素承接 Artplayer、字幕、进度及原片回退。换源过程中保护最后确认的位置。
+    const player = mountArtPlayback(container, video, src, Boolean(styledSubtitleUrl), () => {
+      if (restorePosition.current === null) {
+        captureRecoveryPosition();
+        restorePosition.current = lastPosition.current;
+      }
+    });
+    artPlayback.current = player;
     // 页面隐藏或卸载前保存当前播放进度。
     const flush = () => persist();
     window.addEventListener("pagehide", flush);
@@ -88,11 +104,13 @@ export function VideoPlayer({ contentKey, src, subtitleUrl, title, viewerId, ser
       window.removeEventListener("beforeunload", flush);
       // 切换内容或卸载前保存位置并释放媒体源，避免旧视频继续播放。
       persist(video);
+      player.destroy();
+      artPlayback.current = null;
       video?.pause();
       video?.removeAttribute("src");
       video?.load();
     };
-  }, [contentKey, src]);
+  }, [contentKey, src, subtitleUrl]);
 
   // 用户选择从头播放时清除旧进度并将播放位置归零。
   const chooseStart = () => {
@@ -117,67 +135,72 @@ export function VideoPlayer({ contentKey, src, subtitleUrl, title, viewerId, ser
 
   return <div className="video-player">
     <div className="video-stage" ref={stageRef}>
-      <video
-        ref={videoRef}
-        data-testid="native-video"
-        aria-label={title}
-        controls={resumeChoice !== "pending"}
-        playsInline={Boolean(styledSubtitleUrl)}
-        controlsList={styledSubtitleUrl ? "nofullscreen" : undefined}
-        disablePictureInPicture={Boolean(styledSubtitleUrl)}
-        tabIndex={resumeChoice === "pending" ? -1 : undefined}
-        preload="metadata"
-        src={src}
-        onLoadedMetadata={(event) => {
-          // 重载元数据就绪后先恢复故障前位置，等待原生播放按钮，不触发自动播放。
-          if (restorePosition.current !== null) {
-            const video = event.currentTarget;
-            if (!Number.isFinite(video.duration) || video.duration <= 0) return;
-            if (resumeChoice !== "pending") {
-              video.currentTime = Math.max(0, Math.min(restorePosition.current, video.duration));
-            }
-            restorePosition.current = null;
-            recovery.restored();
-            return;
-          }
-          // 元数据给出真实时长后只恢复位置，等用户通过原生控件开始播放。
-          if (resumeChoice !== "continue" || !savedProgress.current) return;
-          restoreSavedPosition(event.currentTarget);
-        }}
-        onTimeUpdate={() => {
-          rememberPosition();
-          // 播放过程中最多每五秒写一次本地进度，暂停和离页仍由各自事件立即保存。
-          if (Date.now() - lastSavedAt.current >= 5_000) persist();
-        }}
-        onPause={() => { rememberPosition(); persist(); }}
-        onPlay={() => {
-          // 历史入口只定位，实际开始播放后才允许记录新的观看时间和进度。
-          if (resumeChoice === "continue") canPersist.current = true;
-          completed.current = false;
-        }}
-        onEnded={(event) => {
-          // 重载尚未恢复的位置和错误事件不能制造虚假的“已看完”记录。
-          if (recovery.blocksProgress.current || restorePosition.current !== null || !canPersist.current || event.currentTarget.error) return;
-          // 只有浏览器确认 ended 时标记完成；随后让剧集页把游标推进到下一集。
-          completed.current = true;
-          completeProgress(contentKey, event.currentTarget.currentTime, event.currentTarget.duration, undefined, viewerId, seriesId);
-          if (viewerId) void syncProgress();
-          onComplete?.();
-        }}
-        onCanPlay={() => recovery.ready()}
-        onPlaying={() => recovery.ready(true)}
-        onWaiting={() => recovery.waiting()}
-        onStalled={() => recovery.waiting()}
-        onError={(event) => {
-          // React 媒体错误可冒泡；只对视频元素自身的错误保存位置并启动恢复。
-          if (event.target !== event.currentTarget) return;
-          captureRecoveryPosition();
-          recovery.fail(event.currentTarget.error?.code);
-        }}
-      >
-        {/* 由浏览器默认启用原生字幕，并让观众使用原生控件开关。 */}
-        {subtitleUrl && !styledSubtitleUrl && <track key={subtitleUrl} kind="subtitles" label="字幕" srcLang="und" src={subtitleUrl} default />}
-      </video>
+      <div inert={resumeChoice === "pending"}>
+        <div className="mh-art-player" ref={containerRef} />
+        <div>
+          <video
+            ref={videoRef}
+            data-testid="native-video"
+            aria-label={title}
+            playsInline
+            controlsList={styledSubtitleUrl ? "nofullscreen" : undefined}
+            disablePictureInPicture={Boolean(styledSubtitleUrl)}
+            tabIndex={resumeChoice === "pending" ? -1 : undefined}
+            preload="metadata"
+            src={src}
+            onLoadedMetadata={(event) => {
+              // 重载元数据就绪后先恢复故障前位置，等待播放按钮，不触发自动播放。
+              if (restorePosition.current !== null) {
+                const video = event.currentTarget;
+                if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+                if (resumeChoice !== "pending") {
+                  video.currentTime = Math.max(0, Math.min(restorePosition.current, video.duration));
+                }
+                restorePosition.current = null;
+                recovery.restored();
+                return;
+              }
+              // 元数据给出真实时长后只恢复位置，等用户通过控制栏开始播放。
+              if (resumeChoice !== "continue" || !savedProgress.current) return;
+              restoreSavedPosition(event.currentTarget);
+            }}
+            onTimeUpdate={() => {
+              rememberPosition();
+              // 播放过程中最多每五秒写一次本地进度，暂停和离页仍由各自事件立即保存。
+              if (Date.now() - lastSavedAt.current >= 5_000) persist();
+            }}
+            onPause={() => { rememberPosition(); persist(); }}
+            onPlay={() => {
+              // 历史入口只定位，实际开始播放后才允许记录新的观看时间和进度。
+              if (resumeChoice === "continue") canPersist.current = true;
+              completed.current = false;
+            }}
+            onEnded={(event) => {
+              // 重载尚未恢复的位置和错误事件不能制造虚假的“已看完”记录。
+              if (recovery.blocksProgress.current || restorePosition.current !== null || !canPersist.current || event.currentTarget.error) return;
+              // 只有浏览器确认 ended 时标记完成；随后让剧集页把游标推进到下一集。
+              completed.current = true;
+              completeProgress(contentKey, event.currentTarget.currentTime, event.currentTarget.duration, undefined, viewerId, seriesId);
+              if (viewerId) void syncProgress();
+              onComplete?.();
+            }}
+            onCanPlay={() => recovery.ready()}
+            onPlaying={() => recovery.ready(true)}
+            onWaiting={() => recovery.waiting()}
+            onStalled={() => recovery.waiting()}
+            onError={(event) => {
+              // React 媒体错误可冒泡；只对视频元素自身的错误保存位置并启动恢复。
+              if (event.target !== event.currentTarget) return;
+              if (artPlayback.current?.fallback()) return;
+              captureRecoveryPosition();
+              recovery.fail(event.currentTarget.error?.code);
+            }}
+          >
+            {/* 浏览器绘制 WebVTT，开关由 Artplayer 控制栏提供。 */}
+            {subtitleUrl && !styledSubtitleUrl && <track key={subtitleUrl} kind="subtitles" label="字幕" srcLang="und" src={subtitleUrl} default />}
+          </video>
+        </div>
+      </div>
       {styledSubtitleUrl && <StyledSubtitle key={styledSubtitleUrl} url={styledSubtitleUrl} videoRef={videoRef} stageRef={stageRef} />}
     </div>
     <div className="playback-feedback" aria-busy={recovery.busy}>

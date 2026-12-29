@@ -137,6 +137,22 @@ async fn movie_and_series_media_follow_complete_authorization_matrix() {
                 expect(&app, &uri, None, published && !private).await;
                 expect(&app, &uri, Some(&viewer), published).await;
                 expect(&app, &uri, Some(&admin), true).await;
+                // 清单、初始化片段和媒体分段继承同一视频的可见性。
+                if kind == "video" {
+                    for resource in ["master.m3u8", "init_1.mp4", "segment_1_001.m4s"] {
+                        let hls = format!("{uri}.hls-v1/{resource}");
+                        expect(&app, &hls, None, published && !private).await;
+                        expect(&app, &hls, Some(&viewer), published).await;
+                        expect(&app, &hls, Some(&admin), true).await;
+                    }
+                    expect(
+                        &app,
+                        &format!("{uri}.hls-v1/../master.m3u8"),
+                        Some(&admin),
+                        false,
+                    )
+                    .await;
+                }
                 number += 1;
             }
             asset(&db, number, "poster").await;

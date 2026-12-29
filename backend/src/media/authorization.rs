@@ -183,12 +183,17 @@ pub(super) async fn authorize(
     (status, response_headers)
 }
 
-/// 在媒体授权请求中验证可信代理、归属、发布状态及访问会话。
+/// 复用可信代理边界，避免直接请求内部接口自行启动媒体任务。
+pub(super) fn trusted_proxy(state: &AuthState, headers: &HeaderMap) -> bool {
+    state.trust_proxy_headers
+        && single_header(headers, "x-movie-harbor-proxy-token")
+            .zip(state.trusted_proxy_secret_digest.as_deref())
+            .is_some_and(|(token, digest)| auth::csrf::matches(token, digest))
+}
+
+/// 在媒体授权请求中将 HLS 文件映射到受控原片，并应用同一套访问策略。
 async fn authorized_headers(state: &AuthState, headers: &HeaderMap) -> Option<HeaderMap> {
-    let token = single_header(headers, "x-movie-harbor-proxy-token")?;
-    if !state.trust_proxy_headers
-        || !auth::csrf::matches(token, state.trusted_proxy_secret_digest.as_deref()?)
-    {
+    if !trusted_proxy(state, headers) {
         return None;
     }
     let uri = single_header(headers, "x-forwarded-uri")?;
@@ -199,21 +204,52 @@ async fn authorized_headers(state: &AuthState, headers: &HeaderMap) -> Option<He
     let path = uri.split_once('?').map_or(uri, |(path, _)| path);
     let path = path.strip_prefix("/media/")?;
     let download = path.strip_prefix("download/");
-    let key = download.unwrap_or(path);
+    let key = if download.is_none() {
+        super::hls::original_key(path).unwrap_or(path)
+    } else {
+        download?
+    };
     let (purpose, _) = key.split_once('/')?;
+    let owner = authorize_asset(state, headers, key, purpose, download.is_some()).await?;
+    let mut response_headers = HeaderMap::new();
+    if download.is_some() {
+        let (_, fallback) = key.rsplit_once('/')?;
+        response_headers.insert(
+            header::CONTENT_DISPOSITION,
+            attachment_disposition(&owner.original_name, fallback)?,
+        );
+    }
+    Some(response_headers)
+}
+
+/// 在生成播放清单前校验原片归属。代理信任由入口验证。
+pub(super) async fn can_stream_video(state: &AuthState, headers: &HeaderMap, key: &str) -> bool {
+    authorize_asset(state, headers, key, "video", false)
+        .await
+        .is_some()
+}
+
+/// 统一查询受控资产的真实归属、发布状态和会话权限。
+async fn authorize_asset(
+    state: &AuthState,
+    headers: &HeaderMap,
+    key: &str,
+    purpose: &str,
+    download: bool,
+) -> Option<OwnerAccess> {
     super::path::controlled_media_url(key, purpose)?;
     // 下载只接受视频和字幕，并在读取资产元数据前验证独立管理员会话。
     let admin = auth::session::authenticate(&state.db, headers)
         .await
         .is_ok();
-    if download.is_some() && (!admin || !matches!(purpose, "video" | "subtitle")) {
+    if download && (!admin || !matches!(purpose, "video" | "subtitle")) {
         return None;
     }
     let statement = state
         .db
         .get_database_backend()
         .build(&owner_query(key, purpose));
-    let rows = OwnerAccess::find_by_statement(statement)
+    let mut rows = OwnerAccess::find_by_statement(statement)
         .all(&state.db)
         .await
         .ok()?;
@@ -221,7 +257,7 @@ async fn authorized_headers(state: &AuthState, headers: &HeaderMap) -> Option<He
         // 归属缺失或不唯一均无法证明槽位有效，不能继续授权。
         return None;
     }
-    let owner = &rows[0];
+    let owner = rows.pop()?;
     // 普通用户会话只扩展已发布私密媒体的在线播放权限。
     if !admin
         && (!owner.published
@@ -233,15 +269,7 @@ async fn authorized_headers(state: &AuthState, headers: &HeaderMap) -> Option<He
     {
         return None;
     }
-    let mut response_headers = HeaderMap::new();
-    if download.is_some() {
-        let (_, fallback) = key.rsplit_once('/')?;
-        response_headers.insert(
-            header::CONTENT_DISPOSITION,
-            attachment_disposition(&owner.original_name, fallback)?,
-        );
-    }
-    Some(response_headers)
+    Some(owner)
 }
 
 /// 下载授权成功后生成附件文件名。受控键提供安全的 ASCII 回退值。

@@ -340,6 +340,8 @@ fn stage_operation(
 ) -> Result<StagedOperation, MediaError> {
     let mut prepared = Vec::new();
     for asset in assets {
+        // HLS 是可重建的副本，清除后即使事务回滚也可按需重新生成。
+        super::hls::discard(storage, &asset.storage_key)?;
         if let Some(source) = storage.prepare_removal(&asset.storage_key)? {
             prepared.push((asset, source));
         }
