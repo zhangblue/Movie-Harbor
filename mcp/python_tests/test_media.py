@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from movie_harbor import media
 from movie_harbor.common import ToolError
+from movie_harbor.contracts import validate_input, validate_output
 from movie_harbor.media_files import check_file, delete_generated, generated_root, identity, record_generated
 from movie_harbor.media_video import inspect_video
 
@@ -67,6 +68,46 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(source.exists())
         self.assertFalse(output.exists())
         self.assertEqual(json.loads(registry.read_text())["files"], [])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "需要 FFmpeg 和 FFprobe")
+    async def test_first_upload_automatically_normalizes_incompatible_audio(self):
+        """真实多音轨 MP4 无需确认，统一音轨后上传，原视频保留。"""
+        source = self.allowed / "双音轨.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:d=1",
+                        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+                        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+                        "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", "1",
+                        "-c:v", "libx264", "-c:a", "aac",
+                        "-metadata:s:a:0", "language=zho", "-metadata:s:a:1", "language=eng", str(source)], check=True)
+        before = source.read_bytes()
+        self.client.json.return_value = self.movie_detail()
+        uploaded = []
+
+        async def receive(_path, _fields, file):
+            """检查真正传给网站的副本仍有两条独立音轨。"""
+            self.assertNotEqual(file.real_path, source)
+            self.assertEqual(file.upload_name, source.name)
+            _, tracks = await inspect_video(file)
+            audio = [t for t in tracks if t["type"] == "audio"]
+            self.assertEqual(len(audio), 2)
+            self.assertEqual([t["tags"]["language"] for t in audio], ["zho", "eng"])
+            self.assertEqual([t["sample_rate"] for t in audio], ["48000", "48000"])
+            self.assertEqual([t["channels"] for t in audio], [2, 2])
+            uploaded.append(file.real_path)
+            return dict(id=self.asset, version=2, mime_type=file.mime_type, byte_size=file.size)
+
+        self.client.upload.side_effect = receive
+        with (patch.object(media, "require_capacity", new_callable=AsyncMock) as capacity,
+              patch.object(media, "notify_audio", new_callable=AsyncMock, create=True) as notice):
+            args = validate_input("upload_movie_video", dict(movie_id=self.movie, path=str(source), version=1))
+            data = validate_output("upload_movie_video", await self.call("upload_movie_video", **args))
+        self.assertTrue(data["audio_normalized"])
+        self.assertTrue(data["generated_file_deleted"])
+        self.assertEqual(capacity.await_args.args[0].real_path, uploaded[0])
+        self.assertEqual(notice.await_count, 2)
+        self.assertEqual(source.read_bytes(), before)
+        self.assertFalse(uploaded[0].exists())
+        self.client.upload.assert_awaited_once()
 
     async def test_reject_changed_and_unregistered_files(self):
         """旧版登记册中的原路径、设备号和 inode 必须同时匹配。"""

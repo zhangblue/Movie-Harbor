@@ -103,6 +103,22 @@ try {
   ], { cwd: root, stdio: "inherit", env: runEnvironment });
   if (ffmpeg.error?.code === "ENOENT") throw new Error("ffmpeg is required to generate the tiny browser-playable E2E fixture");
   if (ffmpeg.status !== 0) throw new Error(`ffmpeg fixture generation failed with exit code ${ffmpeg.status}`);
+  // 两条无声但语言不同的 AAC 流，用于验证真实音轨切换且测试无音频输出。
+  run("ffmpeg", [
+    "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=64x64",
+    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-t", "13",
+    "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-g", "50",
+    "-c:a", "aac", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=zho",
+    "-movflags", "+faststart", "-y", resolve(isolatedRun.runDir, "multitrack.mp4"),
+  ]);
+  // 从无声双轨样本保留其中一轨，同时写入 MP4 轨道名称。
+  run("ffmpeg", [
+    "-loglevel", "error", "-i", resolve(isolatedRun.runDir, "multitrack.mp4"),
+    "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-metadata:s:a:0", "handler_name=English Commentary",
+    "-movflags", "+faststart", "-y", resolve(isolatedRun.runDir, "single-audio.mp4"),
+  ]);
   const incompatible = spawnSync("ffmpeg", [
     "-loglevel", "error", "-f", "lavfi", "-i", "color=c=teal:s=32x32:d=0.4",
     "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y",

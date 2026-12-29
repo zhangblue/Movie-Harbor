@@ -1,4 +1,8 @@
 """定义工具之间共享的结果格式和可向客户端展示的错误。"""
+from contextvars import ContextVar
+
+# 每次调用独享通知回调，不把并发上传的进度混到其他客户端。
+tool_progress = ContextVar("tool_progress", default=None)
 
 # 仅展示本地维护的中文提示，网站返回的原始错误可能含路径或密钥。
 MESSAGES = {

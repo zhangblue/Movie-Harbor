@@ -31,7 +31,7 @@ FROM builder-${TARGETARCH} AS builder
 # 运行阶段安装证书及健康检查工具，并以固定普通用户启动后端，避免保留构建依赖。
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 movie-harbor \
     && useradd --uid 10001 --gid movie-harbor --no-create-home --shell /usr/sbin/nologin movie-harbor

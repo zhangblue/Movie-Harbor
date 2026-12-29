@@ -80,7 +80,7 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-// 验证 SSA 和 ASS 默认交给 JASSUB，关掉字幕释放渲染器，且播放器保持原生控制。
+// 验证 SSA 和 ASS 默认交给 JASSUB，关掉字幕释放渲染器，且播放页面继续使用 Artplayer 控制栏。
 it.each(["ssa", "ass"])("renders %s by default and releases the renderer when captions are hidden", async (extension) => {
   window.history.replaceState(null, "", "/movies/movie-1/play");
   const path = `/media/subtitle/ab/ab000000000000000000000000000001.${extension}`;
@@ -93,7 +93,7 @@ it.each(["ssa", "ass"])("renders %s by default and releases the renderer when ca
   expect(ssaRenderer.create).toHaveBeenCalledWith(expect.objectContaining({ subContent: "[Script Info]\n; SSA" }));
   await user.click(screen.getByRole("button", { name: "隐藏字幕" }));
   expect(ssaRenderer.destroy).toHaveBeenCalledTimes(1);
-  expect(video).toHaveAttribute("controls");
+  expect(video.closest(".art-video-player")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "显示字幕" }));
   await waitFor(() => expect(ssaRenderer.setVideo).toHaveBeenCalledTimes(2));
   // 不支持容器原生全屏时，网页全屏仍包含刚创建的字幕层。
@@ -115,7 +115,7 @@ it("keeps the video available when its SSA file cannot be fetched", async () => 
   expect(await screen.findByText("字幕加载失败，视频仍可播放。")).toBeVisible();
   expect(ssaRenderer.create).not.toHaveBeenCalled();
   fireEvent.canPlay(video);
-  expect(video).toHaveAttribute("controls");
+  expect(video.closest(".art-video-player")).toBeInTheDocument();
 });
 
 // 验证尚未就绪的 Worker 出错后可立即释放，并向播放页报告字幕故障。
@@ -130,7 +130,7 @@ it("terminates a failed SSA worker when readiness never settles", async () => {
   act(() => { ssaRenderer.worker?.dispatchEvent(new Event("error")); });
   expect(await screen.findByText("字幕加载失败，视频仍可播放。")).toBeVisible();
   expect(ssaRenderer.terminate).toHaveBeenCalledTimes(1);
-  expect(video).toHaveAttribute("controls");
+  expect(video.closest(".art-video-player")).toBeInTheDocument();
 });
 
 // 验证静态文件回退到站点 HTML 时，提示字体不可用并保持视频独立播放。
@@ -200,7 +200,7 @@ it("renders one default native track and keeps subtitle failure separate from vi
   fireEvent.canPlay(video);
   fireEvent.error(track);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(video).toHaveAttribute("controls");
+  expect(video.closest(".art-video-player")).toBeInTheDocument();
   expect(video).toHaveAttribute("src", "/media/video-1");
 });
 
@@ -269,7 +269,7 @@ it("restores when metadata becomes ready before the visitor chooses continue", a
 });
 
 // 验证：访客选择恢复方式前保留旧进度并禁用原生控制。
-it("preserves saved progress and blocks native controls until a resume choice is made", async () => {
+it("preserves saved progress and blocks the player controls until a resume choice is made", async () => {
   window.history.replaceState(null, "", "/movies/movie-1/play");
   saveProgress("movie:movie-1", 120, 900);
   serve(() => json(movie));
@@ -278,7 +278,7 @@ it("preserves saved progress and blocks native controls until a resume choice is
   setMediaTime(video, 0, 500);
   fireEvent.loadedMetadata(video);
 
-  expect(video).not.toHaveAttribute("controls");
+  expect(video.closest("[inert]")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "继续播放" })).toHaveFocus();
   fireEvent(window, new Event("pagehide"));
   expect(getProgress("movie:movie-1")?.position).toBe(120);
@@ -466,7 +466,7 @@ it("seeks to signed-in history progress and waits for manual playback", async ()
   fireEvent.loadedMetadata(video);
   expect(play).not.toHaveBeenCalled();
   expect(video.querySelector("track")).toHaveAttribute("default");
-  expect(video.controls).toBe(true);
+  expect(video.closest("[inert]")).toBeNull();
   expect(screen.queryByRole("button", { name: "继续播放" })).toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
   fireEvent.timeUpdate(video);

@@ -45,6 +45,30 @@
 		}
 	}
 
+	# HLS 清单与每个分段都按原片授权；禁止访问暂存目录及未登记的派生文件。
+	@hls {
+		method GET HEAD
+		path_regexp hls ^/media/(video/[0-9a-f]{2}/[0-9a-f]{32}\.mp4)\.hls-v1/(master\.m3u8|stream_[0-9]+\.m3u8|init_[0-9]+\.mp4|segment_[0-9]+_[0-9]+\.m4s)$
+	}
+	handle @hls {
+		@playlist path *.m3u8
+		@segment path *.m4s
+		header @playlist Content-Type application/vnd.apple.mpegurl
+		header @segment Content-Type video/iso.segment
+		header X-Content-Type-Options nosniff
+		header >Cache-Control "private, no-store"
+		route {
+			forward_auth api:3000 {
+				uri /api/media/authorize
+				header_up X-Forwarded-Uri {uri}
+				header_up X-Movie-Harbor-Proxy-Token {$TRUST_PROXY_SECRET}
+			}
+			rewrite * /media/.hls-v1/{re.hls.1}/{re.hls.2}
+			root * /srv
+			file_server
+		}
+	}
+
 	@public_media path_regexp media ^/media/(poster/[0-9a-f]{2}/[0-9a-f]{32}\.(jpg|png|webp)|video/[0-9a-f]{2}/[0-9a-f]{32}\.(mp4|webm|ogv)|subtitle/[0-9a-f]{2}/[0-9a-f]{32}\.(vtt|ssa|ass))$
 	handle @public_media {
 		@webvtt path /media/subtitle/*/*.vtt

@@ -1,4 +1,5 @@
 mod authorization;
+pub(crate) mod hls;
 pub(crate) mod path;
 pub mod removal;
 pub mod routes;
@@ -40,6 +41,7 @@ pub async fn prepare_for_serving(
     .await?;
     // 恢复完成后再为探测分配新的目录项，失败仍阻止服务进入监听状态。
     storage.verify_hard_links()?;
+    hls::recover_workspace(storage).await?;
     Ok(())
 }
 

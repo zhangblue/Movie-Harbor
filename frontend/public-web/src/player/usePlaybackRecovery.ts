@@ -78,7 +78,7 @@ export function usePlaybackRecovery(src: string, videoRef: RefObject<HTMLVideoEl
     });
   }
   // 用户明确点击后复核权限与可读性，成功才重载媒体；失败保留原进度及中文原因。
-  function retry(beforeLoad: () => void) {
+  function retry(beforeLoad: () => void, load = () => videoRef.current?.load()) {
     if (pending.current || current.current.phase === "reloading") return;
     clearWaiting(); cancelProbe(); blocksProgress.current = true;
     const controller = new AbortController(); pending.current = controller;
@@ -92,7 +92,7 @@ export function usePlaybackRecovery(src: string, videoRef: RefObject<HTMLVideoEl
       beforeLoad(); update({ phase: "reloading" });
       // 浏览器迟迟不给元数据也要提供出口，保留位置并重新启用手动重试。
       longTimer.current = window.setTimeout(() => update({ phase: "error", failure: { kind: "network", message: "视频重新加载超时，请重试。" } }), 15000);
-      try { videoRef.current?.load(); }
+      try { load(); }
       catch { clearWaiting(); update({ phase: "error", failure: describeMediaFailure(undefined, false) }); }
     });
   }
