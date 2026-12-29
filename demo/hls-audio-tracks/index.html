@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>音轨切换测试 · Movie Harbor</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/shaka-player.compiled.js"></script>
+  <script defer src="player.js"></script>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <strong>Movie Harbor</strong>
+      <span>Shaka Player 5.4.0</span>
+    </header>
+    <h1>音轨切换测试</h1>
+    <p class="intro">开始播放，再在雨声和列车声之间切换。画面会继续播放。</p>
+    <div class="layout">
+      <section class="player" aria-label="测试播放器">
+        <div class="screen">
+          <video id="video" playsinline aria-label="测试画面"></video>
+          <div class="screen-label" aria-hidden="true">HLS <span></span> AUDIO TEST</div>
+          <button id="start" type="button" class="start" aria-label="开始播放" disabled>
+            <span class="play-icon" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div class="controls">
+          <button id="play" class="play" type="button" disabled>播放</button>
+          <label for="position" class="sr-only">播放位置</label>
+          <input id="position" type="range" min="0" max="36" value="0" step="0.05" disabled>
+          <output id="time">0:00 / 0:36</output>
+          <button id="mute" class="mute" type="button" aria-pressed="false" disabled>静音</button>
+        </div>
+      </section>
+      <section class="tracks" aria-labelledby="track-heading">
+        <h2 id="track-heading">音轨</h2>
+        <div id="options" class="options"></div>
+        <p id="status" role="status">正在加载 HLS 播放清单…</p>
+        <p id="mode" class="mode"></p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

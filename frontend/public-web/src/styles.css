@@ -223,3 +223,51 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 .video-stage:is(:fullscreen, .ssa-viewport-fullscreen) { background: #05070a; }
 .video-stage:is(:fullscreen, .ssa-viewport-fullscreen) video { width: 100%; height: 100%; aspect-ratio: auto; object-fit: contain; }
 .video-stage:is(:fullscreen, .ssa-viewport-fullscreen) .ssa-controls { position: absolute; top: 10px; right: 10px; }
+
+/* 字幕画布位于 Artplayer 视频（10）和底栏（60）之间，全屏按钮位于交互层之上。 */
+.mh-art-player { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--mh-radius-lg); }
+.mh-art-player .art-video { height: 100%; object-fit: contain; }
+.video-stage:is(:fullscreen, .ssa-viewport-fullscreen) > div:first-child,
+.video-stage:is(:fullscreen, .ssa-viewport-fullscreen) .mh-art-player { height: 100%; }
+.ssa-overlay { z-index: 20; }
+.video-stage:is(:fullscreen, .ssa-viewport-fullscreen) .ssa-controls { z-index: 85; }
+
+.mh-audio-control { position: relative; }
+.mh-single-audio:not([hidden]) {
+  display: block;
+  max-width: clamp(4.5rem, 24vw, 10rem);
+  padding: 0 .45rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mh-art-control-button {
+  min-height: 44px;
+  padding: 0 .45rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mh-art-control-button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.mh-audio-menu {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  bottom: calc(100% + .35rem);
+  min-width: 9.5rem;
+  max-height: min(60vh, 23rem);
+  overflow-y: auto;
+  padding: .3rem;
+  border: 1px solid #525866;
+  border-radius: .55rem;
+  background: #171d29;
+  box-shadow: 0 .75rem 1.8rem #0008;
+}
+.mh-audio-menu button { display: block; width: 100%; text-align: left; border-radius: .35rem; }
+.mh-audio-menu button[aria-pressed="true"] { color: #efcf83; background: #363329; }
+.art-video-player.mh-audio-open .art-bottom { opacity: 1; }
+.art-video-player.mh-audio-open .art-bottom :is(.art-controls, .art-progress) { transform: translateY(0); }
+.art-video-player .art-controls .art-controls-right .art-control-mh-audio { padding: 0; }

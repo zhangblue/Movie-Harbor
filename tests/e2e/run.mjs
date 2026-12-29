@@ -113,6 +113,12 @@ try {
     "-c:a", "aac", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=zho",
     "-movflags", "+faststart", "-y", resolve(isolatedRun.runDir, "multitrack.mp4"),
   ]);
+  // 从无声双轨样本保留其中一轨，同时写入 MP4 轨道名称。
+  run("ffmpeg", [
+    "-loglevel", "error", "-i", resolve(isolatedRun.runDir, "multitrack.mp4"),
+    "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-metadata:s:a:0", "handler_name=English Commentary",
+    "-movflags", "+faststart", "-y", resolve(isolatedRun.runDir, "single-audio.mp4"),
+  ]);
   const incompatible = spawnSync("ffmpeg", [
     "-loglevel", "error", "-f", "lavfi", "-i", "color=c=teal:s=32x32:d=0.4",
     "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y",
@@ -154,7 +160,8 @@ try {
     } catch (error) {
       throw new Error(`E2E bind cleanup failed; preserved stopped project ${project} and run directory ${isolatedRun.runDir}`, { cause: error });
     }
-    run("docker", [...compose, "down", "--volumes", "--remove-orphans"]);
+    // 仅随本轮 Compose 项目删除自动命名的构建镜像，保留共享的基础镜像。
+    run("docker", [...compose, "down", "--volumes", "--remove-orphans", "--rmi", "local"]);
     cleanupE2ERun(isolatedRun);
   }
 }

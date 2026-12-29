@@ -56,6 +56,7 @@ pub async fn build(
         .merge(crate::viewer_auth::routes::router(state.clone()))
         .merge(crate::viewer_progress::routes::router(state.clone()))
         .merge(crate::media::routes::authorization_router(state.clone()))
+        .merge(crate::media::hls::router(state.clone(), storage.clone()))
         .merge(crate::admin_content::routes::router(state.clone()))
         .merge(crate::admin_system::routes::router(
             state.clone(),
