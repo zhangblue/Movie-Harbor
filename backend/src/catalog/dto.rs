@@ -22,8 +22,9 @@ pub struct CatalogRequest {
     pub size: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 // 表示公开目录的稳定排序方式，供候选窗口与最终输出共享。
+#[serde(rename_all = "snake_case")]
 pub enum CatalogSort {
     #[default]
     Recent,
@@ -32,8 +33,9 @@ pub enum CatalogSort {
     NameAsc,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 // 表示目录内容类型筛选，供目录查询使用。
+#[serde(rename_all = "snake_case")]
 pub enum CatalogKind {
     All,
     Movie,

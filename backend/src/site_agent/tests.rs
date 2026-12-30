@@ -19,33 +19,19 @@ async fn model(
     assert_eq!(request["max_tokens"], 1200);
     assert_eq!(messages[0]["role"], "system");
     let last = messages.last().unwrap();
-    if last["role"] == "tool" {
-        assert_eq!(last["tool_call_id"], "call_test");
-        let replay = &messages[messages.len() - 2];
-        assert_eq!(replay["role"], "assistant");
-        assert!(replay["content"].is_null());
-        assert_eq!(replay["tool_calls"][0]["id"], last["tool_call_id"]);
-        assert_eq!(replay["tool_calls"][0]["type"], "function");
-        assert_eq!(
-            replay["tool_calls"][0]["function"]["name"],
-            "list_content_names"
-        );
-        assert!(replay["tool_calls"][0]["function"]["arguments"].is_string());
-        let lists: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
-        let public = lists["public"].as_array().map(Vec::len);
-        let private = lists["private"].as_array().map(Vec::len);
-        let reply = match (public, private) {
-            (Some(public), Some(private)) => format!(
-                "合计 {} 部，公开 {public} 部，私密 {private} 部。",
-                public + private
-            ),
-            (Some(public), None) => format!("公开 {public} 部。"),
-            (None, Some(private)) => format!("私密 {private} 部。"),
-            _ => panic!("名称工具须返回一个或两个名称数组"),
-        };
-        calls.push(request);
-        return Json(json!({"choices":[{"message":{"content": reply}}]}));
-    }
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .count(),
+        1
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|message| message["role"] != "assistant" && message["role"] != "tool")
+    );
     let (name, arguments) = match calls.len() {
         0 => ("search_content", json!({"name":"验收"})),
         1 => ("list_content", json!({})),
@@ -53,19 +39,17 @@ async fn model(
         3 => ("series_counts", json!({"name":"验收私剧"})),
         4 => ("list_content", json!({"private_only":true})),
         5 => ("search_content", json!({"name":"验收"})),
-        6 => ("list_content_names", json!({"privacy":"private"})),
-        8 => (
-            "list_content_names",
-            json!({"privacy":"public","kind":"movie"}),
-        ),
-        10 => ("list_content_names", json!({})),
-        12 => (
-            "list_content_names",
-            json!({"privacy":"public","kind":"series"}),
-        ),
-        14 => (
-            "list_content_names",
+        6 => ("count_content", json!({"privacy":"private"})),
+        7 => ("count_content", json!({"privacy":"public","kind":"movie"})),
+        8 => ("count_content", json!({})),
+        9 => ("count_content", json!({"privacy":"public","kind":"series"})),
+        10 => (
+            "count_content",
             json!({"privacy":"private","kind":"series"}),
+        ),
+        11 | 12 => (
+            "propose_draft",
+            json!({"kind":"movie","name":" 待确认草稿 "}),
         ),
         _ => panic!("片库查询结果不应触发额外的模型请求"),
     };
@@ -76,9 +60,9 @@ async fn model(
     }}]}))
 }
 
-// 使用隔离数据库和回环模型服务，验证本地查询、名称工具的外发范围以及历史脱敏。
+// 使用隔离数据库和回环模型服务，验证本地查询、本地计数和旧正文均不会外发。
 #[tokio::test]
-async fn catalog_names_are_shared_only_for_the_requested_tool() {
+async fn catalog_counts_and_results_stay_local() {
     let db = support::TestDatabase::migrated("agent_private_catalog").await;
     db.execute_unprepared(
         r#"
@@ -134,6 +118,7 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
             owner,
             ChatRequest {
                 message: prompt.to_owned(),
+                search_turn_id: None,
             },
         )
         .await
@@ -144,7 +129,7 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
     let saved = history(&*db, Some(viewer), None, 20, HistoryDates::default())
         .await
         .unwrap();
-    assert!(saved.items[2].reply.contains("仅限本机的私密简介"));
+    assert_eq!(saved.items[2].reply, "已在站点显示影片查询结果。");
     assert!(
         serde_json::to_value(saved).unwrap()["items"][2]
             .get("model_reply")
@@ -166,20 +151,32 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
             owner,
             ChatRequest {
                 message: prompt.to_owned(),
+                search_turn_id: None,
             },
         )
         .await
         .unwrap();
         assert_eq!(response.reply, expected);
     }
+    let proposed = ask_search(&state, admin, "提议新建电影草稿", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        proposed["draft"],
+        json!({"kind":"movie","name":"待确认草稿"})
+    );
+    let rejected = ask_search(&state, viewer, "提议新建电影草稿", None)
+        .await
+        .unwrap();
+    assert!(rejected.get("draft").is_none());
     let calls = calls.lock().await;
-    assert_eq!(calls.len(), 16);
+    assert_eq!(calls.len(), 13);
     assert!(
         calls[0]["tools"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|tool| tool["function"]["name"] == "list_content_names")
+            .any(|tool| tool["function"]["name"] == "count_content")
     );
     // 校验模型看到的参数约束和管理工具可见性，防止类型序列化改变协议。
     let declarations = calls[0]["tools"].as_array().unwrap();
@@ -215,35 +212,8 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
         admin_draft["function"]["parameters"]["required"],
         json!(["kind", "name"])
     );
-    let expected_lists = [
-        (7, json!({"private":["验收私剧","验收私片"]})),
-        (9, json!({"public":["验收公片"]})),
-        (
-            11,
-            json!({"public":["验收公片"],"private":["验收私剧","验收私片"]}),
-        ),
-        (13, json!({"public":[]})),
-        (15, json!({"private":["验收私剧"]})),
-    ];
-    for (index, request) in calls.iter().enumerate() {
-        let messages = request["messages"].as_array().unwrap();
-        let mut context = messages.as_slice();
-        if let Some((_, expected)) = expected_lists
-            .iter()
-            .find(|(expected_index, _)| *expected_index == index)
-        {
-            let tool = messages.last().unwrap();
-            assert_eq!(tool["role"], "tool");
-            let mut actual: Value =
-                serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
-            // 数据库排序规则可以不同，比较前在测试中统一两个名称的顺序。
-            if let Some(names) = actual.get_mut("private").and_then(Value::as_array_mut) {
-                names.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
-            }
-            assert_eq!(&actual, expected);
-            context = &messages[..messages.len() - 1];
-        }
-        let payload = serde_json::to_string(context).unwrap();
+    for request in calls.iter() {
+        let payload = serde_json::to_string(&request["messages"]).unwrap();
         for secret in [
             "验收私片",
             "验收私剧",
@@ -254,7 +224,7 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
             assert!(!payload.contains(secret), "模型请求包含片库资料 {secret}");
         }
     }
-    assert!(calls[2].to_string().contains("page=1"));
+    assert!(!calls[2].to_string().contains("page=1"));
     drop(calls);
     // 明确请求私密片单时，后端直接按权限查库，不依赖模型选择工具或补齐筛选参数。
     let local_only = AgentState {
@@ -271,6 +241,7 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
             owner,
             ChatRequest {
                 message: prompt.to_owned(),
+                search_turn_id: None,
             },
         )
         .await;
@@ -289,6 +260,7 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
         viewer,
         ChatRequest {
             message: "有多少部私密影片？".to_owned(),
+            search_turn_id: None,
         },
     )
     .await;
@@ -319,7 +291,7 @@ async fn malformed_tool_calls_are_rejected() {
         capacity: Arc::new(Semaphore::new(1)),
         model_endpoint: Some(endpoint),
     };
-    let status = respond(&state, "test-key", Vec::new(), false).await.err();
+    let status = request_model(&state, "test-key", &[], &[]).await.err();
     assert_eq!(status, Some(StatusCode::BAD_GATEWAY));
     server.abort();
 }
@@ -362,6 +334,360 @@ async fn model_transport_keeps_response_limit_and_rejects_redirects() {
         state.model_endpoint = Some(format!("{origin}/{path}"));
         let status = request_model(&state, "test-key", &[], &[]).await.err();
         assert_eq!(status, Some(StatusCode::BAD_GATEWAY), "{path}");
+    }
+    server.abort();
+}
+
+// 用当前用户消息选择持久化动作，并记录上游实际能看到的内容。
+async fn search_model(
+    State(calls): State<Arc<Mutex<Vec<Value>>>>,
+    Json(request): Json<Value>,
+) -> Json<Value> {
+    let messages = request["messages"].as_array().unwrap();
+    let prompt = messages.last().unwrap()["content"].as_str().unwrap().trim();
+    let action = match prompt {
+        "寻找 70 分钟以内的科幻片" => json!({"action":"start","patch":{
+            "keyword":"共同词","genres":["测试科幻"],"max_duration_minutes":70,"size":1
+        }}),
+        "只看 2020 年以后的" => json!({"action":"refine","patch":{"year_min":2021}}),
+        "改成 2020 年及以后" => json!({"action":"refine","patch":{"year_min":2020}}),
+        "恢复全部" | "验证写入失败" => json!({"action":"start"}),
+        "找 100 部" => json!({"action":"start","patch":{"size":100}}),
+        "剧集 60 分钟以内" => {
+            json!({"action":"start","patch":{"kind":"series","max_duration_minutes":60}})
+        }
+        "未知题材" => json!({"action":"refine","patch":{"genres":["未登记题材"]}}),
+        "没有可见作品的停用题材" => {
+            json!({"action":"refine","patch":{"genres":["停用空题材"]}})
+        }
+        "可见作品的停用题材" => {
+            json!({"action":"start","patch":{"genres":["停用可见题材"]}})
+        }
+        "冲突年份" => json!({"action":"refine","patch":{"year_min":2022,"year_max":2000}}),
+        "恶意 SQL" => json!({"action":"start","patch":{"sql":"SELECT * FROM movie"}}),
+        "伪造条目" => {
+            json!({"action":"detail","position":1,"id":"00000000-0000-0000-0000-000000000001"})
+        }
+        "伪造范围" => json!({"action":"start","patch":{"visibility":"all_statuses"}}),
+        "超时" => {
+            // 拉长替身响应时间，验证模型连接超时不会更新已保存的锚点。
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            json!({"action":"start"})
+        }
+        _ => panic!("意外的模型请求：{prompt}"),
+    };
+    calls.lock().await.push(request);
+    Json(json!({"choices":[{"message":{
+        "content":null,"tool_calls":[{
+            "id":"search_test","function":{"name":"catalog_search","arguments":action.to_string()}
+        }]
+    }}]}))
+}
+
+// 对完整聊天入口发起测试请求；输入轮次沿用浏览器字符串形式。
+async fn ask_search(
+    state: &AgentState,
+    owner: Owner,
+    message: &str,
+    anchor: Option<&str>,
+) -> Result<Value, StatusCode> {
+    chat(
+        state,
+        owner,
+        ChatRequest {
+            message: message.to_owned(),
+            search_turn_id: anchor.map(str::to_owned),
+        },
+    )
+    .await
+    .map(|reply| serde_json::to_value(reply.0).unwrap())
+}
+
+// 真实目录与替身模型验证近似自然语言输入、补丁、空首批及出站最小数据。
+#[tokio::test]
+async fn search_actions_merge_conditions_and_keep_data_local() {
+    let db = support::TestDatabase::migrated("agent_search_model").await;
+    db.execute_unprepared(r#"
+INSERT INTO viewer_user (id, username, normalized_username, password_hash) VALUES
+('70000000-0000-0000-0000-000000000001', 'Viewer', 'viewer', 'unused');
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+SELECT hash::uuid, 'video/' || left(hash, 2) || '/' || hash || '.mp4', 'video.mp4', 'video/mp4', 1, 'video'
+FROM (SELECT lpad(n::text, 32, 'a') AS hash FROM generate_series(1, 4) n) fixture;
+INSERT INTO movie (id, name, synopsis, year, duration_seconds, status, published_at, video_asset_id, is_private) VALUES
+('71000000-0000-0000-0000-000000000001', '不可出站私密片一', '共同词和不可出站简介', 2020, 3600, 'published', '2026-02-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', true),
+('71000000-0000-0000-0000-000000000002', '不可出站私密片二', '共同词', 2019, 4200, 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', true),
+('71000000-0000-0000-0000-000000000003', '更长片名', '共同词', 2022, 6000, 'published', '2026-03-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', false);
+INSERT INTO series (id, name, synopsis, year, status, published_at) VALUES
+('72000000-0000-0000-0000-000000000001', '片库剧集', '共同词', 2021, 'published', '2026-04-01');
+INSERT INTO season (id, series_id, number) VALUES
+('72000000-0000-0000-0000-000000000002', '72000000-0000-0000-0000-000000000001', 1);
+INSERT INTO episode (id, season_id, number, name, status, published_at, video_asset_id) VALUES
+('72000000-0000-0000-0000-000000000003', '72000000-0000-0000-0000-000000000002', 1, '首集', 'published', '2026-04-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4');
+INSERT INTO genre (id, name, sort_order, enabled) VALUES
+('73000000-0000-0000-0000-000000000001', '测试科幻', 0, true),
+('73000000-0000-0000-0000-000000000002', '停用空题材', 1, false),
+('73000000-0000-0000-0000-000000000003', '停用可见题材', 2, false);
+INSERT INTO movie_genre (movie_id, genre_id)
+SELECT id, '73000000-0000-0000-0000-000000000001' FROM movie;
+INSERT INTO movie_genre (movie_id, genre_id) VALUES
+('71000000-0000-0000-0000-000000000001', '73000000-0000-0000-0000-000000000003');
+INSERT INTO series_genre (series_id, genre_id) VALUES
+('72000000-0000-0000-0000-000000000001', '73000000-0000-0000-0000-000000000001');
+INSERT INTO agent_turn (viewer_id, prompt, reply, local_reply) VALUES
+('70000000-0000-0000-0000-000000000001', '旧问题含私密片名', '旧助手正文有精确计数', '旧本地回复有私密简介');
+"#).await.unwrap();
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/chat", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route("/chat", post(search_model))
+        .with_state(calls.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = AgentState {
+        db: db.connection(),
+        client: deepseek::client().unwrap(),
+        api_key: Some(Arc::from("test-key")),
+        capacity: Arc::new(Semaphore::new(1)),
+        model_endpoint: Some(endpoint),
+    };
+    let owner = Owner::Viewer("70000000-0000-0000-0000-000000000001".parse().unwrap());
+
+    let first = ask_search(&state, owner, "  寻找 70 分钟以内的科幻片 ", None)
+        .await
+        .unwrap();
+    let anchor = first["id"].as_str().unwrap();
+    assert_eq!(
+        first["search"],
+        json!({
+            "turn_id": anchor,
+            "summary": "电影（按时长筛选） · 全部可见 · 关键词「共同词」 · 题材 测试科幻 · 时长最多 70 分钟 · 最近发布",
+            "page": 1, "size": 1, "total": 2, "has_more": true,
+            "cards": [{
+                "name": "不可出站私密片一", "synopsis": "共同词和不可出站简介", "is_private": true,
+                "year": 2020, "duration_seconds": 3600, "poster_url": null,
+                "genres": [
+                    {"id":"73000000-0000-0000-0000-000000000001","name":"测试科幻"},
+                    {"id":"73000000-0000-0000-0000-000000000003","name":"停用可见题材"}
+                ],
+                "playback": {"kind":"movie","movie_id":"71000000-0000-0000-0000-000000000001"}
+            }]
+        })
+    );
+
+    let empty = ask_search(&state, owner, "只看 2020 年以后的", Some(anchor))
+        .await
+        .unwrap();
+    assert_eq!(empty["search"]["total"], 0);
+    assert_eq!(empty["search"]["cards"], json!([]));
+    let restored = ask_search(&state, owner, "改成 2020 年及以后", empty["id"].as_str())
+        .await
+        .unwrap();
+    assert_eq!(restored["search"]["total"], 1);
+    for condition in ["共同词", "测试科幻", "2020", "70"] {
+        assert!(
+            restored["search"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains(condition)
+        );
+    }
+
+    let state_without_model = AgentState {
+        api_key: None,
+        ..state.clone()
+    };
+    let expanded = ask_search(
+        &state_without_model,
+        owner,
+        "时长不限",
+        restored["id"].as_str(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(expanded["search"]["total"], 3);
+    assert_eq!(expanded["search"]["size"], 1);
+    assert_eq!(expanded["search"]["cards"][0]["playback"]["kind"], "series");
+    assert_eq!(
+        expanded["search"]["cards"][0]["playback"]["episode_id"],
+        "72000000-0000-0000-0000-000000000003"
+    );
+
+    let local_next = ask_search(&state_without_model, owner, "再来一些", Some(anchor))
+        .await
+        .unwrap();
+    assert_eq!(local_next["search"]["page"], 2);
+    assert_eq!(local_next["search"]["cards"][0]["name"], "不可出站私密片二");
+    let details = ask_search(&state_without_model, owner, "第一部讲什么？", Some(anchor))
+        .await
+        .unwrap();
+    assert!(details["reply"].as_str().unwrap().contains("不可出站简介"));
+    assert!(details.get("search").is_none());
+    let outside = ask_search(
+        &state_without_model,
+        owner,
+        "请介绍一下第十一部",
+        Some(anchor),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outside["reply"], "当前批有 1 项，请提供有效序号。");
+    assert!(outside.get("search").is_none());
+    let final_page = ask_search(
+        &state_without_model,
+        owner,
+        "下一批",
+        local_next["id"].as_str(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(final_page["reply"], "已到最后一批。");
+    assert!(final_page.get("search").is_none());
+
+    let independent = ask_search(&state, owner, "恢复全部", Some(anchor))
+        .await
+        .unwrap();
+    assert_eq!(independent["search"]["total"], 4);
+    assert_eq!(independent["search"]["size"], 5);
+    let capped = ask_search(&state, owner, "找 100 部", Some(anchor))
+        .await
+        .unwrap();
+    assert_eq!(capped["search"]["size"], 10);
+    assert!(capped["reply"].as_str().unwrap().contains("最多"));
+    let disabled = ask_search(&state, owner, "可见作品的停用题材", Some(anchor))
+        .await
+        .unwrap();
+    assert_eq!(disabled["search"]["total"], 1);
+
+    for prompt in [
+        "剧集 60 分钟以内",
+        "未知题材",
+        "没有可见作品的停用题材",
+        "冲突年份",
+        "恶意 SQL",
+        "伪造条目",
+        "伪造范围",
+    ] {
+        let clarification = ask_search(&state, owner, prompt, Some(anchor))
+            .await
+            .unwrap();
+        assert!(
+            clarification.get("search").is_none(),
+            "{prompt}: {clarification}"
+        );
+        assert!(
+            clarification.get("search_notice").is_none(),
+            "{prompt}: {clarification}"
+        );
+        let turn_id = clarification["id"].as_str().unwrap();
+        assert!(
+            search_history::load_anchor(&state.db, owner, Some(turn_id))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let timeout = AgentState {
+        client: reqwest::Client::builder()
+            .timeout(Duration::from_millis(50))
+            .build()
+            .unwrap(),
+        ..state.clone()
+    };
+    assert_eq!(
+        ask_search(&timeout, owner, "超时", Some(anchor)).await,
+        Err(StatusCode::GATEWAY_TIMEOUT)
+    );
+    assert!(
+        search_history::load_anchor(&timeout.db, owner, Some(anchor))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        ask_search(&state_without_model, owner, "找历史剧", Some(anchor)).await,
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    );
+
+    // 实际查询成功但保存失败时不发放锚点，也不能改变首屏最新搜索。
+    db.execute_unprepared("ALTER TABLE agent_turn ADD CHECK (prompt <> '验证写入失败')")
+        .await
+        .unwrap();
+    assert_eq!(
+        ask_search(&state, owner, "验证写入失败", Some(anchor)).await,
+        Err(StatusCode::INTERNAL_SERVER_ERROR)
+    );
+    let (latest, _) = search_history::load_anchor(&timeout.db, owner, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.to_string(), disabled["id"]);
+
+    // 上一批曾是末批，但片库变化后，用户主动请求下一批仍按当前数据查询。
+    assert_eq!(restored["search"]["has_more"], false);
+    db.execute_unprepared("UPDATE movie SET year = 2020 WHERE name = '不可出站私密片二'")
+        .await
+        .unwrap();
+    let new_next = ask_search(
+        &state_without_model,
+        owner,
+        "下一批",
+        restored["id"].as_str(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(new_next["search"]["page"], 2);
+    assert_eq!(new_next["search"]["total"], 2);
+    assert_eq!(new_next["search"]["cards"][0]["name"], "不可出站私密片二");
+
+    let calls = calls.lock().await;
+    assert_eq!(calls.len(), 14);
+    assert_eq!(
+        calls[0]["messages"][1]["content"],
+        "  寻找 70 分钟以内的科幻片 "
+    );
+    let context = calls[1]["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .split_once('：')
+        .unwrap()
+        .1;
+    assert_eq!(
+        serde_json::from_str::<Value>(context).unwrap(),
+        json!({
+            "kind":"all", "year_min":null, "year_max":null, "min_duration_minutes":null,
+            "max_duration_minutes":70, "size":1
+        })
+    );
+    for request in calls.iter() {
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message["role"] == "user")
+                .count(),
+            1
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|message| message["role"] == "user" || message["role"] == "system")
+        );
+        let payload = serde_json::to_string(messages).unwrap();
+        for secret in [
+            "不可出站私密片一",
+            "不可出站私密片二",
+            "不可出站简介",
+            "共同词",
+            "测试科幻",
+            "旧问题含私密片名",
+            "旧助手正文有精确计数",
+            "旧本地回复有私密简介",
+            "71000000-0000-0000-0000-000000000001",
+            "total",
+        ] {
+            assert!(!payload.contains(secret), "请求泄漏 {secret}");
+        }
     }
     server.abort();
 }

@@ -498,20 +498,20 @@ struct FacetYearRow {
     year: i32,
 }
 
-// 承载名称及所属范围，供助手构建按可见性分组的名称列表。
+// 承载已发布作品按访问范围分组的计数，供本地助手生成统计。
 #[derive(FromQueryResult)]
-pub(crate) struct PublishedName {
-    pub name: String,
-    pub is_private: bool,
+struct PublishedCount {
+    is_private: bool,
+    total: i64,
 }
 
-// 在同一数据库快照中查询指定范围的已发布名称，供助手回答名单或数量问题。
-pub(crate) async fn published_names(
+// 在单个数据库语句中对指定范围的已发布作品计数，不读取片名。
+pub(crate) async fn published_counts(
     db: &DatabaseConnection,
     kind: CatalogKind,
     allow_public: bool,
     allow_private: bool,
-) -> Result<Vec<PublishedName>, DbErr> {
+) -> Result<(u64, u64), DbErr> {
     let candidates = catalog_sources(CatalogSourceOptions {
         kind,
         allow_public,
@@ -523,12 +523,21 @@ pub(crate) async fn published_names(
         window: None,
     });
     let query = Query::select()
-        .columns([Alias::new("name"), Alias::new("is_private")])
+        .column(Alias::new("is_private"))
+        .expr_as(Func::count(Expr::col(Asterisk)), Alias::new("total"))
         .from_subquery(candidates, Alias::new("published"))
-        .order_by(Alias::new("is_private"), Order::Asc)
-        .order_by(Alias::new("name"), Order::Asc)
+        .group_by_col(Alias::new("is_private"))
         .to_owned();
-    query_models(db, &query).await
+    let mut public = 0;
+    let mut private = 0;
+    for row in query_models::<PublishedCount>(db, &query).await? {
+        if row.is_private {
+            private = row.total as u64;
+        } else {
+            public = row.total as u64;
+        }
+    }
+    Ok((public, private))
 }
 
 // 在一致性快照中读取公开目录分页，供目录路由调用。
@@ -571,6 +580,40 @@ async fn facets_on<C: ConnectionTrait>(
     db: &C,
     include_private: bool,
 ) -> Result<CatalogFacets, DbErr> {
+    let genres = visible_genres(db, include_private).await?;
+    let visible = Alias::new("visible");
+    let years_query = Query::select()
+        .distinct()
+        .column((visible.clone(), Alias::new("year")))
+        .from_subquery(
+            catalog_sources(CatalogSourceOptions {
+                kind: CatalogKind::All,
+                allow_public: true,
+                allow_private: include_private,
+                pattern: None,
+                year: None,
+                genre_ids: &[],
+                sort: CatalogSort::Recent,
+                window: None,
+            }),
+            visible.clone(),
+        )
+        .and_where(Expr::col((visible.clone(), Alias::new("year"))).is_not_null())
+        .order_by((visible, Alias::new("year")), Order::Desc)
+        .to_owned();
+    let years = query_models::<FacetYearRow>(db, &years_query)
+        .await?
+        .into_iter()
+        .map(|row| row.year)
+        .collect();
+    Ok(CatalogFacets { genres, years })
+}
+
+// 查询当前身份可见作品实际使用的题材，供目录面板和助手名称筛选复用。
+pub(crate) async fn visible_genres(
+    db: &impl ConnectionTrait,
+    include_private: bool,
+) -> Result<Vec<PublicGenre>, DbErr> {
     let visible_genres = |kind| {
         let visible = Alias::new("visible");
         let mut query = Query::select();
@@ -627,38 +670,11 @@ async fn facets_on<C: ConnectionTrait>(
         .order_by((genre::Entity, genre::Column::SortOrder), Order::Asc)
         .order_by((genre::Entity, genre::Column::Id), Order::Asc)
         .to_owned();
-    let genres = query_models::<FacetGenreRow>(db, &genres_query)
+    Ok(query_models::<FacetGenreRow>(db, &genres_query)
         .await?
         .into_iter()
         .map(|row| public_genre(row.id, row.name))
-        .collect();
-
-    let visible = Alias::new("visible");
-    let years_query = Query::select()
-        .distinct()
-        .column((visible.clone(), Alias::new("year")))
-        .from_subquery(
-            catalog_sources(CatalogSourceOptions {
-                kind: CatalogKind::All,
-                allow_public: true,
-                allow_private: include_private,
-                pattern: None,
-                year: None,
-                genre_ids: &[],
-                sort: CatalogSort::Recent,
-                window: None,
-            }),
-            visible.clone(),
-        )
-        .and_where(Expr::col((visible.clone(), Alias::new("year"))).is_not_null())
-        .order_by((visible, Alias::new("year")), Order::Desc)
-        .to_owned();
-    let years = query_models::<FacetYearRow>(db, &years_query)
-        .await?
-        .into_iter()
-        .map(|row| row.year)
-        .collect();
-    Ok(CatalogFacets { genres, years })
+        .collect())
 }
 
 // 按筛选与可见性读取目录分页，供目录事务内查询调用。

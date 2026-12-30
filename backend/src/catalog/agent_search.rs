@@ -18,11 +18,13 @@ use sea_orm::{
         SelectStatement, SimpleExpr, UnionType, WithClause, extension::postgres::PgBinOper,
     },
 };
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
 /// 表示助手查询使用的题材匹配方式。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentGenreMatch {
     #[default]
     Any,
@@ -30,7 +32,8 @@ pub enum AgentGenreMatch {
 }
 
 /// 表示助手查询对已获授权内容施加的访问范围筛选。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentVisibility {
     #[default]
     All,
@@ -76,14 +79,16 @@ impl Default for AgentCatalogFilter {
 }
 
 /// 标识查询批次中的作品，供历史恢复和序号回读使用。
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentContentRef {
     Movie(Uuid),
     Series(Uuid),
 }
 
 /// 标识能够交给现有站内播放器的电影或剧集单集。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentPlaybackTarget {
     Movie { movie_id: Uuid },
     Series { series_id: Uuid, episode_id: Uuid },
