@@ -8,6 +8,7 @@ use super::{
 use crate::{
     content::literal_contains_pattern,
     entities::{episode, media_asset, movie, season, series},
+    media::{join_media_asset_ownership, owned_slot_condition},
 };
 use sea_orm::{
     AccessMode, ConnectionTrait, DatabaseConnection, DbErr, FromQueryResult, IsolationLevel,
@@ -262,12 +263,10 @@ fn playable_source(kind: CatalogKind, allow_public: bool, allow_private: bool) -
         CatalogKind::Movie => {
             source
                 .column(movie::Column::DurationSeconds)
-                .and_where(Expr::exists(
-                    Query::select()
-                        .expr(Expr::val(1))
-                        .from(media_asset::Entity)
-                        .and_where(valid_video((movie::Entity, movie::Column::VideoAssetId)))
-                        .to_owned(),
+                .and_where(valid_video(
+                    "movie",
+                    (movie::Entity, movie::Column::Id),
+                    (movie::Entity, movie::Column::VideoAssetId),
                 ));
         }
         CatalogKind::Series => {
@@ -283,17 +282,29 @@ fn playable_source(kind: CatalogKind, allow_public: bool, allow_private: bool) -
     source
 }
 
-/// 在判断播放资格时验证存储登记的用途和受控视频键。
-fn valid_video(asset_id: impl IntoColumnRef) -> SimpleExpr {
+/// 在确定播放资格时检查媒体授权所需归属、实际视频槽位和可生成 URL 的存储键。
+fn valid_video(
+    owner_kind: &str,
+    owner_id: impl IntoColumnRef,
+    asset_id: impl IntoColumnRef,
+) -> SimpleExpr {
     // 与 media::path 的视频键规则一致，数据库可在计数前排除不能生成播放器媒体 URL 的键。
     let storage_key_pattern = r"^video/([0-9a-f]{2})/\1[0-9a-f]{30}\.(mp4|webm|ogv)$";
-    Expr::col((media_asset::Entity, media_asset::Column::Id))
-        .equals(asset_id)
-        .and(Expr::col((media_asset::Entity, media_asset::Column::Purpose)).eq("video"))
-        .and(
+    let mut assets = Query::select();
+    assets
+        .expr(Expr::val(1))
+        .from(media_asset::Entity)
+        .and_where(Expr::col((media_asset::Entity, media_asset::Column::Purpose)).eq("video"))
+        .and_where(
             Expr::col((media_asset::Entity, media_asset::Column::StorageKey))
                 .binary(PgBinOper::Regex, Expr::val(storage_key_pattern)),
         )
+        .cond_where(owned_slot_condition(
+            owner_kind, owner_id, "video", asset_id,
+        ));
+    // 绑定的授权记录与内容槽位需同时成立，避免旧归属把无法播放的候选带入分页。
+    join_media_asset_ownership(&mut assets);
+    Expr::exists(assets)
 }
 
 /// 为剧集资格判断或首个播放目标筛选同一组有效单集。
@@ -308,11 +319,11 @@ fn playable_episodes(series_id: impl IntoColumnRef) -> SelectStatement {
             Expr::col((episode::Entity, episode::Column::SeasonId))
                 .equals((season::Entity, season::Column::Id)),
         )
-        .join(
-            JoinType::InnerJoin,
-            media_asset::Entity,
-            valid_video((episode::Entity, episode::Column::VideoAssetId)),
-        )
+        .and_where(valid_video(
+            "episode",
+            (episode::Entity, episode::Column::Id),
+            (episode::Entity, episode::Column::VideoAssetId),
+        ))
         .and_where(Expr::col((season::Entity, season::Column::SeriesId)).equals(series_id));
     require_published_episode(&mut query);
     query

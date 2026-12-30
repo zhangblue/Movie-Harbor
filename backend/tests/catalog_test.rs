@@ -1800,6 +1800,61 @@ WHERE id = '00000000-0000-0000-0000-000000000001';
 }
 
 #[tokio::test]
+/// 验证错误或缺失的归属登记不会进入助手计数、回读或阻挡剧集切换至下一有效单集。
+async fn agent_catalog_requires_current_video_ownership_for_counts_and_playback() {
+    let db = database("agent_video_ownership").await;
+    seed_agent_catalog(&db).await;
+    // 直接改变归属表，模拟内容仍绑定视频但播放器授权已无法证明实际槽位的旧数据。
+    sql(
+        &db,
+        r#"
+DELETE FROM media_asset_ownership WHERE asset_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa01';
+UPDATE media_asset_ownership SET owner_kind = 'series'
+WHERE asset_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa02';
+UPDATE media_asset_ownership SET owner_id = '00000000-0000-0000-0000-000000000040'
+WHERE asset_id IN ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa03', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa10');
+UPDATE media_asset_ownership SET slot = 'poster'
+WHERE asset_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa04';
+"#,
+    )
+    .await;
+    let refs = [
+        AgentContentRef::Movie(Uuid::from_u128(1)),
+        AgentContentRef::Movie(Uuid::from_u128(2)),
+        AgentContentRef::Movie(Uuid::from_u128(3)),
+        AgentContentRef::Movie(Uuid::from_u128(4)),
+        AgentContentRef::Movie(Uuid::from_u128(5)),
+        AgentContentRef::Series(Uuid::from_u128(1)),
+    ];
+    let next_episode = AgentPlaybackTarget::Series {
+        series_id: Uuid::from_u128(1),
+        episode_id: Uuid::from_u128(0x21),
+    };
+    let page = search(&db, &AgentCatalogFilter::default(), true)
+        .await
+        .unwrap();
+    assert_eq!((page.total, page.items.len()), (2, 2));
+    assert_eq!(page.items[0].content, refs[4]);
+    assert_eq!(page.items[1].playback, next_episode);
+
+    let restored = rehydrate(&db, &refs, true).await.unwrap();
+    assert!(restored[..4].iter().all(Option::is_none));
+    assert_eq!(restored[4].as_ref().unwrap().content, refs[4]);
+    assert_eq!(restored[5].as_ref().unwrap().playback, next_episode);
+
+    sql(
+        &db,
+        "DELETE FROM media_asset_ownership WHERE asset_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa08'",
+    )
+    .await;
+    let page = search(&db, &AgentCatalogFilter::default(), true)
+        .await
+        .unwrap();
+    assert_eq!((page.total, page.items.len()), (1, 1));
+    assert!(rehydrate(&db, &refs[5..], true).await.unwrap()[0].is_none());
+}
+
+#[tokio::test]
 /// 在有大量可播放候选的目录上验证关键词索引和页内首集投影的执行范围。
 async fn agent_search_plan_reuses_catalog_indexes_and_projects_only_the_current_batch() {
     let db = database("agent_plan").await;
@@ -1837,6 +1892,7 @@ FROM generate_series(1, 4000) n;
     sql(&db, "VACUUM ANALYZE season").await;
     sql(&db, "VACUUM ANALYZE episode").await;
     sql(&db, "VACUUM ANALYZE media_asset").await;
+    sql(&db, "VACUUM ANALYZE media_asset_ownership").await;
     let filter = AgentCatalogFilter {
         keyword: Some("agent-plan-needle".into()),
         ..AgentCatalogFilter::default()
