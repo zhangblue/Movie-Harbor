@@ -34,8 +34,19 @@ pub fn route_allowed(method: &Method, path: &str) -> bool {
     let segments: Vec<_> = relative.split('/').collect();
     // 在匹配含资源标识的白名单路由时验证 UUID，任一标识无效都不能放行该路径。
     let uuid = |value: &str| Uuid::parse_str(value).is_ok();
+    // 删除预览与永久删除共享精确的内容层级，避免扩权到独立媒体或其他管理资源。
+    let deletion_target = |parts: &[&str]| match parts {
+        ["movies" | "series", id] => uuid(id),
+        ["series", series, "seasons", season] => uuid(series) && uuid(season),
+        ["series", series, "seasons", season, "episodes", episode] => {
+            uuid(series) && uuid(season) && uuid(episode)
+        }
+        _ => false,
+    };
     match *method {
+        Method::DELETE => deletion_target(&segments),
         Method::GET => match segments.as_slice() {
+            [target @ .., "delete-impact"] => deletion_target(target),
             ["contents" | "genres" | "movies" | "series"]
             | ["contents", "missing-videos"]
             | ["system", "overview"] => true,

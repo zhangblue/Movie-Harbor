@@ -4143,5 +4143,200 @@
       "destructiveHint": true,
       "idempotentHint": false
     }
+  },
+  {
+    "name": "delete_content",
+    "description": "永久删除电影、整剧、季或单集及关联媒体。content_id 填目标 UUID，季另传 series_id，单集另传 series_id 和 season_id。首次仅传目标预览影响，向用户说明不可恢复及自动归档转草稿范围，取得独立确认后原样传回名称 confirmation_name、版本 version 和 confirmed=true。失败先核对，禁止自动重试。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "content_type": {
+          "type": "string",
+          "enum": [
+            "movie",
+            "series",
+            "season",
+            "episode"
+          ]
+        },
+        "content_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+        },
+        "series_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+        },
+        "season_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "confirmation_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "content_type",
+        "content_id"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "content_type": {
+                "enum": [
+                  "season",
+                  "episode"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "series_id"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "series_id"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "content_type": {
+                "const": "episode"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "season_id"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "season_id"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "confirmed"
+            ],
+            "properties": {
+              "confirmed": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "confirmation_name",
+              "version"
+            ]
+          },
+          "else": {
+            "properties": {
+              "version": false,
+              "confirmation_name": false
+            }
+          }
+        }
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "content_type": {
+          "type": "string",
+          "enum": [
+            "movie",
+            "series",
+            "season",
+            "episode"
+          ]
+        },
+        "content_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+        },
+        "series_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+        },
+        "season_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "season_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "episode_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "media_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "draft_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "deleted_media_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "content_type",
+        "content_id",
+        "name",
+        "version",
+        "season_count",
+        "episode_count",
+        "media_count",
+        "draft_count",
+        "deleted"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false
+    }
   }
 ]

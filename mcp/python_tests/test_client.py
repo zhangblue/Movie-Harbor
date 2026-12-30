@@ -65,6 +65,20 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.client = WebsiteClient(config, transport=httpx.MockTransport(website))
         self.addAsyncCleanup(self.client.close)
 
+    async def test_delete_only_versioned_content(self):
+        """只允许删除精确的内容路径，保留版本和媒体收尾错误。"""
+        path = "/api/admin/movies/aaaaaaaa-0000-0000-0000-000000000001"
+        for invalid in (path + "/archive", "/api/admin/genres", path + "?all=1"):
+            with self.assertRaises(ToolError):
+                await self.client.json("DELETE", invalid, {"version": 1})
+        self.assertFalse(self.sent)
+        self.status, self.payload = 500, b'{"code":"media_delete_finalization_failed"}'
+        with self.assertRaises(ToolError) as raised:
+            await self.client.json("DELETE", path, {"version": 1})
+        self.assertEqual(raised.exception.code, "media_delete_finalization_failed")
+        self.assertEqual(self.sent[0][0].method, "DELETE")
+        self.assertEqual(self.sent[0][1], b'{"version":1}')
+
     async def test_error_mapping(self):
         """只公开固定错误码与有限字段名；不会回显网站返回的任意原文。"""
         for status, payload, code, fields in [

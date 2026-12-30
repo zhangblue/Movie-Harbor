@@ -10,6 +10,10 @@ import httpx
 
 from .common import ToolError
 
+# HTTP 客户端只接受四种内容成员的删除路径，不能借用此方法操作其他管理资源。
+_ID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+_DELETE_PATH = re.compile(rf"/api/admin/(?:movies/{_ID}|series/{_ID}(?:/seasons/{_ID}(?:/episodes/{_ID})?)?)")
+
 
 def website_error(status, payload, secret):
     """只信任约定的状态码与字段名，避免把后端内部诊断直接交给用户。"""
@@ -18,7 +22,8 @@ def website_error(status, payload, secret):
         payload = {}
     media_errors = {
         400: ("declared_size_invalid", "declared_size_mismatch"),
-        500: ("media_replace_outcome_unknown", "media_replace_finalization_failed"),
+        500: ("media_replace_outcome_unknown", "media_replace_finalization_failed",
+              "media_delete_failed", "media_delete_finalization_failed"),
         503: ("storage_capacity_unavailable",),
         507: ("storage_space_low",),
     }
@@ -90,7 +95,12 @@ class WebsiteClient:
 
     async def json(self, method, path, body=None):
         """向管理接口发送 JSON；超时单位已由配置从毫秒换算为秒。"""
-        if method not in {"GET", "POST", "PATCH", "PUT"}:
+        if method == "DELETE":
+            if (not isinstance(path, str) or not _DELETE_PATH.fullmatch(path)
+                    or not isinstance(body, dict) or body.keys() != {"version"}
+                    or type(body["version"]) is not int or body["version"] <= 0):
+                raise ToolError("invalid_path")
+        elif method not in {"GET", "POST", "PATCH", "PUT"}:
             raise ToolError("invalid_path")
         try:
             async with asyncio.timeout(self.config.timeout):

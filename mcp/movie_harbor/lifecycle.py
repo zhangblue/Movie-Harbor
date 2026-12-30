@@ -69,6 +69,8 @@ def _target(raw, mode):
 
 def _path(target):
     """根据已校验的内容类型构造固定的管理接口路径。"""
+    if target["content_type"] == "season":
+        return f'/api/admin/series/{target["series_id"]}/seasons/{target["content_id"]}'
     if target["content_type"] == "episode":
         return (f'/api/admin/series/{target["series_id"]}/seasons/{target["season_id"]}'
                 f'/episodes/{target["content_id"]}')
@@ -218,17 +220,23 @@ async def transition(args, ctx, expected_series_version=None):
         if expected_series_version is not None:
             _check_version(parent["version"], expected_series_version)
 
-    async def read():
-        """回查仍核验原层级和单集身份。"""
-        return _lifecycle_snapshot(await ctx.client.json("GET", path), target)
-
-    initial = await read()
+    initial = _lifecycle_snapshot(await ctx.client.json("GET", path), target)
     if parent is not None:
         member = any(season["id"] == target["season_id"] and
                      any(ep["id"] == target["content_id"] for ep in season["episodes"]) for season in seasons)
         if not member or initial["series_version"] != parent["version"]:
             raise ToolError("invalid_response")
     _check_version(initial["version"], target["version"])
+    return await transition_from_snapshot(ctx, target, initial, parent)
+
+
+async def transition_from_snapshot(ctx, target, initial, parent=None):
+    """从已核验的快照执行状态转换，删季时避免为每集重新加载整剧。"""
+    path = _path(target)
+
+    async def read():
+        """写入异常时仅回查同一层级和身份。"""
+        return _lifecycle_snapshot(await ctx.client.json("GET", path), target)
 
     current = initial
     through = []

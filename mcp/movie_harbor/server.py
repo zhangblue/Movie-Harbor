@@ -33,11 +33,12 @@ class Context:
 def build_server(context):
     """把协议层的 list 和 call 两种请求接到同一份工具目录与执行图。"""
     from .content import HANDLERS as content
+    from .deletion import delete_content
     from .lifecycle import HANDLERS as lifecycle
     from .media import HANDLERS as media
 
-    # 三个模块各自提供“函数名 → 处理函数”的字典，合并后才能覆盖所有 31 个工具。
-    graph = compile_workflow({**content, **lifecycle, **media}, context)
+    # 注册全部处理函数，启动时与公开工具目录逐一核对。
+    graph = compile_workflow({**content, **lifecycle, **media, "delete_content": delete_content}, context)
     # 把 JSON 字段转成 SDK 的 Tool 对象，SDK 会为 tools/list 编码响应。
     tools = [types.Tool.model_validate(spec) for spec in CATALOG]
     names = {item.name for item in tools}
