@@ -8,7 +8,11 @@ use http_body_util::BodyExt;
 use movie_harbor_api::{
     app, auth,
     catalog::{
-        dto::{CatalogFilter, CatalogKind, CatalogRequest},
+        agent_search::{
+            AgentCatalogFilter, AgentContentRef, AgentGenreMatch, AgentPlaybackTarget,
+            AgentVisibility, agent_items_query, rehydrate, search,
+        },
+        dto::{CatalogFilter, CatalogKind, CatalogRequest, CatalogSort},
         query::{self, catalog_items_query},
     },
     config::Config,
@@ -1526,4 +1530,344 @@ fn assert_media_reads_are_bounded(plan: &Value, page_window: u64) {
             "media input was not bounded by page window {page_window}: {node:?}"
         );
     }
+}
+
+/// 创建电影和剧集的真实数据库夹具，覆盖目录资格、排序和历史回读。
+async fn seed_agent_catalog(db: &DatabaseConnection) {
+    sql(
+        db,
+        r#"
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+SELECT hash::uuid, 'video/' || left(hash, 2) || '/' || hash || '.mp4',
+       'video.mp4', 'video/mp4', 1, 'video'
+FROM (SELECT lpad(lpad(n::text, 2, '0'), 32, 'a') AS hash FROM generate_series(1, 12) n) assets;
+UPDATE media_asset SET storage_key = 'video/aa/invalid.mp4'
+WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa06';
+UPDATE media_asset SET purpose = 'poster'
+WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa07';
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+VALUES ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        'poster/bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png', 'poster.png', 'image/png', 1, 'poster');
+
+INSERT INTO movie (id, name, synopsis, year, duration_seconds, status, published_at, video_asset_id, is_private) VALUES
+('00000000-0000-0000-0000-000000000001', 'Same % Name', 'Synopsis for first', 2020, 7200, 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa01', false),
+('00000000-0000-0000-0000-000000000002', 'Same % Name', 'Synopsis for second', 2021, 7199, 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa02', true),
+('00000000-0000-0000-0000-000000000003', 'Above', 'Mentions Same % Name', 2020, 7201, 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa03', false),
+('00000000-0000-0000-0000-000000000004', 'Unknown duration', '', 2020, NULL, 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa04', false),
+('00000000-0000-0000-0000-000000000005', 'Unknown year', '', NULL, 7200, 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa05', false),
+('00000000-0000-0000-0000-000000000006', 'No video', '', 2020, 7200, 'published', '2026-01-01', NULL, false),
+('00000000-0000-0000-0000-000000000007', 'Invalid video path', '', 2020, 7200, 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa06', false),
+('00000000-0000-0000-0000-000000000008', 'Wrong video purpose', '', 2020, 7200, 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa07', false);
+UPDATE movie SET poster_asset_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+WHERE id = '00000000-0000-0000-0000-000000000001';
+
+INSERT INTO series (id, name, year, status, published_at) VALUES
+('00000000-0000-0000-0000-000000000001', 'Same % Name', 2021, 'published', '2026-01-01'),
+('00000000-0000-0000-0000-000000000002', 'No playable episodes', 2020, 'published', '2026-01-01');
+INSERT INTO season (id, series_id, number) VALUES
+('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000001', 2),
+('00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000001', 1),
+('00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-000000000002', 1);
+INSERT INTO episode (id, season_id, number, name, status, published_at, video_asset_id) VALUES
+('00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000011', 1, 'Later season', 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa08'),
+('00000000-0000-0000-0000-000000000022', '00000000-0000-0000-0000-000000000012', 1, 'Draft', 'draft', NULL, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa09'),
+('00000000-0000-0000-0000-000000000023', '00000000-0000-0000-0000-000000000012', 2, 'No video', 'published', '2026-01-01', NULL),
+('00000000-0000-0000-0000-000000000024', '00000000-0000-0000-0000-000000000012', 4, 'First playable', 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa10'),
+('00000000-0000-0000-0000-000000000025', '00000000-0000-0000-0000-000000000013', 1, 'No video', 'published', '2026-01-01', NULL),
+('00000000-0000-0000-0000-000000000026', '00000000-0000-0000-0000-000000000013', 2, 'No publication time', 'published', NULL, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa11'),
+('00000000-0000-0000-0000-000000000027', '00000000-0000-0000-0000-000000000012', 3, 'Invalid video key', 'published', '2026-01-01', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa12');
+UPDATE media_asset SET storage_key = 'video/aa/invalid_episode.mp4'
+WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa12';
+
+INSERT INTO genre (id, name, sort_order, enabled) VALUES
+('00000000-0000-0000-0000-000000000031', 'Agent Science Fiction', 2, true),
+('00000000-0000-0000-0000-000000000032', 'Agent Historical', 1, false);
+INSERT INTO movie_genre (movie_id, genre_id) VALUES
+('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000031'),
+('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000032'),
+('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000031');
+INSERT INTO series_genre (series_id, genre_id) VALUES
+('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000032');
+"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+/// 验证年份和时长按数据库单位包含边界，未知值只在对应条件下被排除。
+async fn agent_search_applies_inclusive_year_and_runtime_bounds_before_paging() {
+    let db = database("agent_bounds").await;
+    seed_agent_catalog(&db).await;
+    let mut filter = AgentCatalogFilter {
+        year_min: Some(2020),
+        max_duration_minutes: Some(120),
+        ..AgentCatalogFilter::default()
+    };
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (2, 2));
+    assert_eq!(
+        result
+            .items
+            .iter()
+            .map(|card| card.duration_seconds)
+            .collect::<Vec<_>>(),
+        [Some(7200), Some(7199)]
+    );
+
+    filter.year_min = Some(2021);
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (1, 1));
+    assert_eq!(
+        result.items[0].content,
+        AgentContentRef::Movie(Uuid::from_u128(2))
+    );
+
+    filter.year_min = None;
+    filter.year_max = Some(2020);
+    filter.max_duration_minutes = None;
+    filter.min_duration_minutes = Some(120);
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (2, 2));
+    assert_eq!(
+        result
+            .items
+            .iter()
+            .map(|card| card.duration_seconds)
+            .collect::<Vec<_>>(),
+        [Some(7200), Some(7201)]
+    );
+
+    filter.min_duration_minutes = None;
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (3, 3));
+    assert!(
+        result
+            .items
+            .iter()
+            .any(|card| card.duration_seconds.is_none())
+    );
+}
+
+#[tokio::test]
+/// 验证题材任一与全部、已停用题材以及公开和私密筛选都遵循访问权限。
+async fn agent_search_applies_genre_match_and_visibility_before_counting() {
+    let db = database("agent_genres").await;
+    seed_agent_catalog(&db).await;
+    let mut filter = AgentCatalogFilter {
+        genre_ids: vec![Uuid::from_u128(0x31), Uuid::from_u128(0x32)],
+        ..AgentCatalogFilter::default()
+    };
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (3, 3));
+
+    filter.genre_match = AgentGenreMatch::All;
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (1, 1));
+    let card = &result.items[0];
+    assert_eq!(card.content, AgentContentRef::Movie(Uuid::from_u128(1)));
+    assert_eq!(
+        card.genres
+            .iter()
+            .map(|genre| genre.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Agent Historical", "Agent Science Fiction"]
+    );
+    assert_eq!(card.synopsis, "Synopsis for first");
+    assert_eq!(
+        card.poster_url.as_deref(),
+        Some("/media/poster/bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png")
+    );
+
+    filter.genre_match = AgentGenreMatch::Any;
+    filter.visibility = AgentVisibility::Public;
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (2, 2));
+    assert!(result.items.iter().all(|card| !card.is_private));
+
+    filter.visibility = AgentVisibility::Private;
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (1, 1));
+    assert_eq!(
+        result.items[0].content,
+        AgentContentRef::Movie(Uuid::from_u128(2))
+    );
+    assert!(result.items[0].is_private);
+    let result = search(&db, &filter, false).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (0, 0));
+}
+
+#[tokio::test]
+/// 验证同名同排序键的条目按类型和 ID 稳定跨页，且计数忽略无播放目标的作品。
+async fn agent_search_preserves_duplicate_names_and_omits_unplayable_candidates() {
+    let db = database("agent_page").await;
+    seed_agent_catalog(&db).await;
+    let mut filter = AgentCatalogFilter {
+        keyword: Some("same % name".into()),
+        sort: CatalogSort::NameAsc,
+        size: 2,
+        ..AgentCatalogFilter::default()
+    };
+    let first = search(&db, &filter, true).await.unwrap();
+    assert_eq!((first.page, first.size, first.total), (1, 2, 4));
+    assert_eq!(
+        first
+            .items
+            .iter()
+            .map(|card| card.content)
+            .collect::<Vec<_>>(),
+        [
+            AgentContentRef::Movie(Uuid::from_u128(3)),
+            AgentContentRef::Movie(Uuid::from_u128(1))
+        ]
+    );
+
+    filter.page = 2;
+    let second = search(&db, &filter, true).await.unwrap();
+    assert_eq!((second.page, second.size, second.total), (2, 2, 4));
+    assert_eq!(
+        second
+            .items
+            .iter()
+            .map(|card| card.content)
+            .collect::<Vec<_>>(),
+        [
+            AgentContentRef::Movie(Uuid::from_u128(2)),
+            AgentContentRef::Series(Uuid::from_u128(1))
+        ]
+    );
+    assert_eq!(
+        second.items[0].playback,
+        AgentPlaybackTarget::Movie {
+            movie_id: Uuid::from_u128(2)
+        }
+    );
+    assert_eq!(
+        second.items[1].playback,
+        AgentPlaybackTarget::Series {
+            series_id: Uuid::from_u128(1),
+            episode_id: Uuid::from_u128(0x24)
+        }
+    );
+
+    filter.page = 1;
+    filter.size = 10;
+    filter.keyword = None;
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (6, 6));
+}
+
+#[tokio::test]
+/// 验证历史回读重新检查访问和播放，并按原始位置保留失效项及重复引用。
+async fn agent_rehydrate_refreshes_playback_and_preserves_reference_slots() {
+    let db = database("agent_rehydrate").await;
+    seed_agent_catalog(&db).await;
+    sql(
+        &db,
+        r#"
+UPDATE episode SET status = 'archived'
+WHERE id = '00000000-0000-0000-0000-000000000024';
+UPDATE movie SET status = 'archived'
+WHERE id = '00000000-0000-0000-0000-000000000001';
+"#,
+    )
+    .await;
+    let series = AgentContentRef::Series(Uuid::from_u128(1));
+    let refs = [
+        series,
+        AgentContentRef::Movie(Uuid::from_u128(1)),
+        AgentContentRef::Movie(Uuid::from_u128(2)),
+        AgentContentRef::Series(Uuid::from_u128(2)),
+        series,
+        AgentContentRef::Movie(Uuid::from_u128(6)),
+    ];
+    let visible = rehydrate(&db, &refs, false).await.unwrap();
+    assert_eq!(
+        visible
+            .iter()
+            .map(|card| card.as_ref().map(|card| card.content))
+            .collect::<Vec<_>>(),
+        [Some(series), None, None, None, Some(series), None]
+    );
+    assert_eq!(
+        visible[0].as_ref().unwrap().playback,
+        AgentPlaybackTarget::Series {
+            series_id: Uuid::from_u128(1),
+            episode_id: Uuid::from_u128(0x21)
+        }
+    );
+    let visible = rehydrate(&db, &refs, true).await.unwrap();
+    assert!(visible[2].as_ref().unwrap().is_private);
+}
+
+#[tokio::test]
+/// 在有大量可播放候选的目录上验证关键词索引和页内首集投影的执行范围。
+async fn agent_search_plan_reuses_catalog_indexes_and_projects_only_the_current_batch() {
+    let db = database("agent_plan").await;
+    sql(
+        &db,
+        r#"
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+SELECT hash::uuid, 'video/' || left(hash, 2) || '/' || hash || '.mp4',
+       'fixture.mp4', 'video/mp4', 1, 'video'
+FROM (SELECT md5('agent-video-' || n) AS hash FROM generate_series(1, 8000) n) assets;
+INSERT INTO movie (id, name, synopsis, status, published_at, video_asset_id)
+SELECT md5('agent-movie-' || n)::uuid, 'Movie ' || n,
+       CASE WHEN n <= 8 THEN 'agent-plan-needle' ELSE 'ordinary synopsis' END,
+       'published', '2026-01-01'::timestamptz - n * interval '1 second',
+       md5('agent-video-' || n)::uuid
+FROM generate_series(1, 4000) n;
+INSERT INTO series (id, name, synopsis, status, published_at)
+SELECT md5('agent-series-' || n)::uuid,
+       CASE WHEN n <= 8 THEN 'agent-plan-needle ' || n ELSE 'Series ' || n END,
+       repeat('ordinary synopsis ', 40), 'published', '2026-01-01'::timestamptz - n * interval '1 second'
+FROM generate_series(1, 4000) n;
+INSERT INTO season (id, series_id, number)
+SELECT md5('agent-season-' || n)::uuid, md5('agent-series-' || n)::uuid, 1
+FROM generate_series(1, 4000) n;
+INSERT INTO episode (id, season_id, number, name, status, published_at, video_asset_id)
+SELECT md5('agent-episode-' || n)::uuid, md5('agent-season-' || n)::uuid, 1,
+       'First episode', 'published', '2026-01-01', md5('agent-video-' || (n + 4000))::uuid
+FROM generate_series(1, 4000) n;
+"#,
+    )
+    .await;
+    // 维护完成后再读取实际执行计划，避免索引写入等待列表影响实际查询选择。
+    sql(&db, "VACUUM ANALYZE movie").await;
+    sql(&db, "VACUUM ANALYZE series").await;
+    sql(&db, "VACUUM ANALYZE season").await;
+    sql(&db, "VACUUM ANALYZE episode").await;
+    sql(&db, "VACUUM ANALYZE media_asset").await;
+    let filter = AgentCatalogFilter {
+        keyword: Some("agent-plan-needle".into()),
+        ..AgentCatalogFilter::default()
+    };
+    let statement = DatabaseBackend::Postgres.build(&agent_items_query(&filter, true).unwrap());
+    let plan = explain_json_statement(&db, &statement.sql, statement.values.unwrap().0).await;
+    for index in [
+        "movie_synopsis_search_idx",
+        "series_name_search_idx",
+        "season_series_id_number_key",
+        "episode_public_season_idx",
+        "media_asset_pkey",
+    ] {
+        assert!(plan_uses_index(&plan, index), "expected {index}: {plan:#}");
+    }
+
+    let mut nodes = Vec::new();
+    plan_nodes(&plan, &mut nodes);
+    // 首集投影只应从当前页的两个剧集出发，目录候选的季集检查不计入这次投影。
+    let projected_series = nodes
+        .iter()
+        .filter(|node| {
+            node.get("Relation Name").and_then(Value::as_str) == Some("season")
+                && node
+                    .get("Index Cond")
+                    .and_then(Value::as_str)
+                    .is_some_and(|condition| condition.contains("agent_items.id"))
+        })
+        .map(|node| node["Actual Loops"].as_u64().unwrap())
+        .sum::<u64>();
+    assert_eq!(projected_series, 2, "{plan:#}");
+    let result = search(&db, &filter, true).await.unwrap();
+    assert_eq!((result.total, result.items.len()), (16, 5));
 }

@@ -19,7 +19,11 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 // 根据待查类型构造已发布内容的查询基础，供目录卡片、计数和片名名单共享。
-fn published_source(kind: CatalogKind, allow_public: bool, allow_private: bool) -> SelectStatement {
+pub(super) fn published_source(
+    kind: CatalogKind,
+    allow_public: bool,
+    allow_private: bool,
+) -> SelectStatement {
     let mut query = Query::select();
     match kind {
         CatalogKind::Movie => query.from(movie::Entity),
@@ -66,7 +70,7 @@ fn name_match(column: &'static str, pattern: &str, operator: BinOper) -> SimpleE
 }
 
 // 为单类目录查询组合名称与简介匹配，分支互斥以防同一作品重复出现。
-fn matching_source(source: SelectStatement, pattern: Option<&str>) -> SelectStatement {
+pub(super) fn matching_source(source: SelectStatement, pattern: Option<&str>) -> SelectStatement {
     let Some(pattern) = pattern else {
         return source;
     };
@@ -93,44 +97,63 @@ fn filtered_source(
     if let Some(year) = year {
         source.and_where(Expr::col(Alias::new("year")).eq(year));
     }
-    if !genre_ids.is_empty() {
-        let mut matching_genre = Query::select();
-        matching_genre.expr(Expr::val(1));
-        match kind {
-            CatalogKind::Movie => {
-                matching_genre
-                    .from(movie_genre::Entity)
-                    .and_where(
-                        Expr::col((movie_genre::Entity, movie_genre::Column::MovieId))
-                            .equals((movie::Entity, movie::Column::Id)),
-                    )
-                    .and_where(
-                        Expr::col((movie_genre::Entity, movie_genre::Column::GenreId))
-                            .is_in(genre_ids.iter().copied()),
-                    );
-            }
-            CatalogKind::Series => {
-                matching_genre
-                    .from(series_genre::Entity)
-                    .and_where(
-                        Expr::col((series_genre::Entity, series_genre::Column::SeriesId))
-                            .equals((series::Entity, series::Column::Id)),
-                    )
-                    .and_where(
-                        Expr::col((series_genre::Entity, series_genre::Column::GenreId))
-                            .is_in(genre_ids.iter().copied()),
-                    );
-            }
-            CatalogKind::All => unreachable!("filtered_source requires one content type"),
-        }
-        source.and_where(Expr::exists(matching_genre.to_owned()));
-    }
+    apply_genre_filter(&mut source, kind, genre_ids, false);
     // 最后拆分名称和简介搜索分支，使两侧都继承上面的结构化筛选条件。
     matching_source(source, pattern)
 }
 
+// 为分页候选添加题材过滤；全部匹配时用关系表主键保证每个题材只计一次。
+pub(super) fn apply_genre_filter(
+    source: &mut SelectStatement,
+    kind: CatalogKind,
+    genre_ids: &[Uuid],
+    require_all: bool,
+) {
+    if genre_ids.is_empty() {
+        return;
+    }
+    let mut matches = Query::select();
+    match kind {
+        CatalogKind::Movie => {
+            matches
+                .from(movie_genre::Entity)
+                .and_where(
+                    Expr::col((movie_genre::Entity, movie_genre::Column::MovieId))
+                        .equals((movie::Entity, movie::Column::Id)),
+                )
+                .and_where(
+                    Expr::col((movie_genre::Entity, movie_genre::Column::GenreId))
+                        .is_in(genre_ids.iter().copied()),
+                );
+        }
+        CatalogKind::Series => {
+            matches
+                .from(series_genre::Entity)
+                .and_where(
+                    Expr::col((series_genre::Entity, series_genre::Column::SeriesId))
+                        .equals((series::Entity, series::Column::Id)),
+                )
+                .and_where(
+                    Expr::col((series_genre::Entity, series_genre::Column::GenreId))
+                        .is_in(genre_ids.iter().copied()),
+                );
+        }
+        CatalogKind::All => unreachable!("apply_genre_filter requires one content type"),
+    }
+    // 全部匹配由聚合 HAVING 决定是否存在结果行；任一匹配可在第一条关系命中时结束。
+    matches.expr(Expr::val(1));
+    if require_all {
+        matches.and_having(Expr::expr(Func::count(Expr::col(Asterisk))).eq(genre_ids.len() as u64));
+    }
+    source.and_where(Expr::exists(matches));
+}
+
 // 将目录稳定排序附加到查询，供分支窗口、统一分页与最终媒体连接保持一致。
-fn apply_catalog_order(query: &mut SelectStatement, sort: CatalogSort, table: Option<Alias>) {
+pub(super) fn apply_catalog_order(
+    query: &mut SelectStatement,
+    sort: CatalogSort,
+    table: Option<Alias>,
+) {
     // 最终查询连接海报表后存在同名 ID，因此按调用阶段决定是否限定分页表别名。
     let column = |name: &'static str| -> SimpleExpr {
         match &table {
@@ -362,21 +385,27 @@ fn episode_query(id: Uuid) -> SelectStatement {
                 .equals((episode::Entity, episode::Column::VideoAssetId)),
         )
         .and_where(Expr::col((season::Entity, season::Column::SeriesId)).eq(id))
-        .and_where(
-            Expr::col((episode::Entity, episode::Column::Status))
-                .eq(SimpleExpr::Constant("published".into())),
-        )
-        .and_where(Expr::col((episode::Entity, episode::Column::PublishedAt)).is_not_null())
         .order_by((season::Entity, season::Column::Number), Order::Asc)
         .order_by((season::Entity, season::Column::Id), Order::Asc)
         .order_by((episode::Entity, episode::Column::Number), Order::Asc)
         .order_by((episode::Entity, episode::Column::Id), Order::Asc);
+    require_published_episode(&mut query);
     // 单集字幕和视频一起读取，始终来自同一个可见性快照。
     join_subtitle(
         &mut query,
         (episode::Entity, episode::Column::SubtitleAssetId),
     );
     query
+}
+
+// 详情与助手查询在遍历季集时都用同一发布状态约束。
+pub(super) fn require_published_episode(query: &mut SelectStatement) {
+    query
+        .and_where(
+            Expr::col((episode::Entity, episode::Column::Status))
+                .eq(SimpleExpr::Constant("published".into())),
+        )
+        .and_where(Expr::col((episode::Entity, episode::Column::PublishedAt)).is_not_null());
 }
 
 // 在详情查询中添加可选的字幕存储键，过滤用途不符的资产。
@@ -648,16 +677,7 @@ async fn list_on<C: ConnectionTrait>(
         sort: filter.sort,
         window: None,
     });
-    let count = Query::select()
-        .expr_as(Func::count(Expr::col(Asterisk)), Alias::new("total"))
-        .from_subquery(candidates, Alias::new("published"))
-        .to_owned();
-    let total_row = db
-        .query_one(db.get_database_backend().build(&count))
-        .await?
-        .ok_or_else(|| DbErr::Custom("catalog count returned no row".into()))?;
-    let total = u64::try_from(total_row.try_get::<i64>("", "total")?)
-        .map_err(|_| DbErr::Custom("catalog count was negative".into()))?;
+    let total = count_candidates(db, candidates).await?;
     let rows =
         query_models::<CatalogRow>(db, &catalog_items_query(&filter, include_private)).await?;
     let references = rows
@@ -691,6 +711,23 @@ async fn list_on<C: ConnectionTrait>(
         total,
         items,
     })
+}
+
+// 统计传入的完整候选集合，供公开目录和助手的只读事务复用。
+pub(super) async fn count_candidates(
+    db: &impl ConnectionTrait,
+    candidates: SelectStatement,
+) -> Result<u64, DbErr> {
+    let count = Query::select()
+        .expr_as(Func::count(Expr::col(Asterisk)), Alias::new("total"))
+        .from_subquery(candidates, Alias::new("published"))
+        .to_owned();
+    let total_row = db
+        .query_one(db.get_database_backend().build(&count))
+        .await?
+        .ok_or_else(|| DbErr::Custom("catalog count returned no row".into()))?;
+    u64::try_from(total_row.try_get::<i64>("", "total")?)
+        .map_err(|_| DbErr::Custom("catalog count was negative".into()))
 }
 
 // 在一致性快照中读取公开电影详情，供电影详情路由调用。
@@ -809,7 +846,7 @@ async fn series_detail_on<C: ConnectionTrait>(
 }
 
 // 执行 SeaQuery 生成的语句并映射投影结果，供目录内部读取使用。
-async fn query_models<T: FromQueryResult>(
+pub(super) async fn query_models<T: FromQueryResult>(
     db: &impl ConnectionTrait,
     query: &SelectStatement,
 ) -> Result<Vec<T>, DbErr> {
@@ -819,7 +856,7 @@ async fn query_models<T: FromQueryResult>(
 }
 
 // 为当前页或详情批量读取题材，避免逐条卡片查询。
-async fn genres_for(
+pub(super) async fn genres_for(
     db: &impl ConnectionTrait,
     references: &[(&str, Uuid)],
 ) -> Result<HashMap<(String, Uuid), Vec<PublicGenre>>, DbErr> {
