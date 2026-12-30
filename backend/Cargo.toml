@@ -9,7 +9,8 @@ axum.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 serde.workspace = true
 serde_json.workspace = true
-sea-orm.workspace = true
+# 生产查询需要解析 PostgreSQL 中的助手搜索快照。
+sea-orm = { workspace = true, features = ["with-json"] }
 uuid.workspace = true
 tokio.workspace = true
 argon2 = "0.5.3"
@@ -28,4 +29,3 @@ tokio = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
 tower.workspace = true
 sea-orm-migration.workspace = true
-sea-orm = { workspace = true, features = ["with-json"] }

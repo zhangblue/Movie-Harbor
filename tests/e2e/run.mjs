@@ -28,7 +28,8 @@ const mcpGenerated = resolve(isolatedRun.runDir, "mcp-generated");
 const mcpKey = `mhmcp_${randomBytes(32).toString("hex")}`;
 const mcpDigest = createHash("sha256").update(mcpKey).digest("hex");
 const compose = ["compose", "-p", project, "--env-file", envFile, "-f", "docker-compose.yml"];
-const runEnvironment = buildE2EEnvironment(process.env, isolatedRun);
+// E2E 使用可预测的本地助手行为，不继承宿主的模型密钥。
+const runEnvironment = { ...buildE2EEnvironment(process.env, isolatedRun), DEEPSEEK_API_KEY: "" };
 // 所有子进程继承隔离目录，命令失败时立即中止当前测试阶段。
 const run = (command, args, options = {}) => execFileSync(command, args, {
   cwd: root,
