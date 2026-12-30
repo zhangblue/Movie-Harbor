@@ -336,7 +336,60 @@ async fn bearer_can_query_and_create_genres_without_cookie_csrf_or_origin() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-// Catches widening an allowed prefix into account management or destructive permissions.
+/// 验证四类目标能预览和删除，错误层级、方法和非 UUID 标识仍被阻止。
+#[test]
+fn route_allowed_for_content_deletion() {
+    for target in [
+        format!("movies/{ID}"),
+        format!("series/{ID}"),
+        format!("series/{ID}/seasons/{ID}"),
+        format!("series/{ID}/seasons/{ID}/episodes/{ID}"),
+    ] {
+        let path = format!("/api/admin/{target}");
+        let impact = format!("{path}/delete-impact");
+        assert!(mcp::route_allowed(&Method::GET, &impact), "{impact}");
+        assert!(mcp::route_allowed(&Method::DELETE, &path), "{path}");
+        assert!(!mcp::route_allowed(&Method::DELETE, &impact));
+        assert!(!mcp::route_allowed(&Method::POST, &impact));
+        assert!(!mcp::route_allowed(&Method::DELETE, &path.replace(ID, "x")));
+        assert!(!mcp::route_allowed(&Method::GET, &impact.replace(ID, "x")));
+        assert!(!mcp::route_allowed(
+            &Method::DELETE,
+            &format!("{path}/extra")
+        ));
+    }
+}
+
+/// 通过真实路由确认凭据可读影响，删除仍要求携带版本。
+// 子项不存在时事务异步回滚，清理测试 schema 期间仍需工作线程释放读锁。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bearer_reaches_content_deletion_validation() {
+    let (_db, app, root) = setup(true).await;
+    let bearer = format!("Bearer {KEY}");
+    let headers = [("host", "harbor.test"), ("authorization", bearer.as_str())];
+    for path in [
+        format!("/api/admin/movies/{ID}"),
+        format!("/api/admin/series/{ID}"),
+        format!("/api/admin/series/{ID}/seasons/{ID}"),
+        format!("/api/admin/series/{ID}/seasons/{ID}/episodes/{ID}"),
+    ] {
+        let impact = format!("{path}/delete-impact");
+        assert_eq!(
+            send(&app, "GET", &impact, json!({}), &headers)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&app, "DELETE", &path, json!({}), &headers)
+                .await
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 /// 验证 Bearer 凭据不能访问白名单以外的管理操作。
 async fn bearer_denies_every_unlisted_management_operation() {
@@ -355,12 +408,7 @@ async fn bearer_denies_every_unlisted_management_operation() {
         ("GET", "/api/admin/users".into()),
         ("HEAD", "/api/admin/genres".into()),
         ("HEAD", "/api/admin/system/overview".into()),
-        (
-            "DELETE",
-            format!("/api/admin/series/{ID}/seasons/{ID}/episodes/{ID}"),
-        ),
-        ("DELETE", format!("/api/admin/movies/{ID}")),
-        ("GET", format!("/api/admin/movies/{ID}/delete-impact")),
+        ("DELETE", format!("/api/admin/media/movies/{ID}/subtitle")),
         ("POST", "/api/admin/media/movies/not-a-uuid/poster".into()),
         ("POST", "/api/admin/media/series/not-a-uuid/poster".into()),
         ("PATCH", format!("/api/admin/series/{ID}/seasons/{ID}")),

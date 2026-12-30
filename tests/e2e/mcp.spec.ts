@@ -88,6 +88,16 @@ async function callError(name: string, args: Record<string, JsonValue>) {
   return result;
 }
 
+// 在隔离库预览并确认删除，检查执行回执和影响统计一致。
+async function confirmDeletion(target: Structured, name: JsonValue, media: number, drafts: number) {
+  const preview = await call("delete_content", target);
+  expect(preview).toMatchObject({ deleted: false, name, media_count: media, draft_count: drafts });
+  const deleted = await call("delete_content", {
+    ...target, confirmed: true, confirmation_name: name, version: preview.version,
+  });
+  expect(deleted).toMatchObject({ deleted: true, deleted_media_count: media });
+}
+
 // 启动 MCP 前验证配置和环境目录隔离，随后建立测试连接。
 test.beforeAll(async () => {
   expect(existsSync(python)).toBe(true);
@@ -313,6 +323,29 @@ test("MCP creates, uploads and independently publishes private movie and series"
       version: replacement.version, status: "draft", poster: { id: replacement.media_id }, video: movieDetail.video,
     });
     expect(replacedDetail.poster?.url).not.toBe(draftDetail.poster?.url);
+
+    // 先复核错误确认不能下线，再验证真实电影的海报、视频和字幕全部计入删除。
+    const movieTarget = { content_type: "movie", content_id: movie.id };
+    const live = await call("transition_content_lifecycle", {
+      ...movieTarget, target_status: "published", version: replacement.version, confirmed: true,
+    });
+    await callError("delete_content", { ...movieTarget, confirmed: true, version: live.version, confirmation_name: "错误" });
+    expect((await request.get(`/api/catalog/movies/${movie.id}`)).status()).toBe(200);
+    await confirmDeletion(movieTarget, movieDetail.name, 3, 1);
+    expect((await admin.request.get(`/api/admin/movies/${movie.id}`)).status()).toBe(404);
+
+    // 删除新增单集不应波及已发布的第一集，随后整季需先自动转换剩余单集。
+    const ids = { series_id: series.id, season_id: season.season_id };
+    const extra = await call("create_episode", {
+      ...ids, version: publicSeries.version, number: 2, name: "Extra", duration_seconds: duration, confirmed: true,
+    });
+    await confirmDeletion({ ...ids, content_type: "episode", content_id: extra.id }, "Extra", 0, 0);
+    await confirmDeletion({ content_type: "season", content_id: season.season_id, series_id: series.id }, "彩蛋", 2, 1);
+    const remaining = await admin.get<any>(`/api/admin/series/${series.id}`);
+    expect(remaining).toMatchObject({ status: "published", seasons: [] });
+    await confirmDeletion({ content_type: "series", content_id: series.id }, seriesName, 1, 1);
+    expect((await admin.request.get(`/api/admin/series/${series.id}`)).status()).toBe(404);
+    expect(existsSync(assPath)).toBe(true);
   } finally { await admin.dispose(); }
 });
 

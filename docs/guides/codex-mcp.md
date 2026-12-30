@@ -93,6 +93,7 @@ Movie Harbor MCP 是部署在 Ubuntu 上的 Streamable HTTP 服务。它让 Code
 | `set_content_poster` | 用用户提供的本地图片为电影或整剧草稿补传或替换海报。替换成功会永久移除旧海报。 |
 | `transition_content_lifecycle` | 独立确认后，把电影、整剧或指定单集转为已发布、已归档或草稿。 |
 | `batch_publish_content` | 独立确认清单后一次发布最多 20 项，返回每项结果。 |
+| `delete_content` | 预览并永久删除一部电影、整剧、季或单集及其关联媒体，确认后自动将需要下线的内容归档并转为草稿。 |
 
 创建内容及视频上传前必须先确认完整入库计划；转换、入库和发布分别确认。公开草稿在发布前仍不可见。电影时长使用整数分钟；单集工具接收整数秒，写入时取整为整分钟对应的秒数。通用视频探测和转换保留秒数，所有写操作仍须遵守草稿编辑、版本校验和媒体独占约束。
 
@@ -183,6 +184,16 @@ Codex 会先执行只读检查：验证视频和海报、查询 Movie Harbor 中
 4. 需要重新上线时，再确认以新版本调用 `transition_content_lifecycle`，将 `target_status` 设为 `"published"`。发布电影或单集需要有效视频，发布整剧须先发布至少一个单集。单集调用传 `content_type: "episode"`，`content_id` 填单集 UUID，并提供 `series_id` 和 `season_id`。结果另含 `series_version`，供独立确认发布父剧时使用。
 
 目标状态还可设为 `"archived"`。当前状态与目标相同时，工具核对版本后直接返回。草稿不能直接归档。遇到 `partial_transition` 时，`last_confirmed_status` 表示最后确认成功的状态。可见性或生命周期写入的回执存疑时，工具按原 UUID 只读回查一次，并停止后续写入。用 `current_status` 或 `current_visibility` 和 `current_version` 查看最新快照，单集还返回父版本。回查失败时最新值为 `null`，最近已确认的版本在 `last_confirmed_version`。即使读到目标值，`commit_status: "unknown"` 仍表示本次写入的归属未确定。第二步被明确拒绝时，`partial_transition` 同时提供拒绝码和该步的 `not_committed` 状态。请按实际快照决定并独立确认后续操作。海报写入结果存疑时核对新旧海报 ID 和版本，再决定是否重新上传。
+
+### 永久删除电影、整剧、季或单集
+
+**永久删除没有回收站。** 更新后端后，现有 MCP 凭据也会获得这四类内容的删除权限。HTTP 模式下客户端无需令牌，请仅允许可信调用者访问。名称和版本确认用于防止误操作，不能替代访问控制。
+
+1. 用 `search_movies`、`search_series` 或 `get_series_structure` 定位目标。首次调用 `delete_content` 只传目标，`content_type` 可为 `movie`、`series`、`season` 或 `episode`，`content_id` 填要删除的对象 UUID。删季另传 `series_id`，删单集另传 `series_id` 和 `season_id`。
+2. 预览返回 `deleted=false`。展示目标及所属层级、名称、版本、季数、集数、媒体数和自动转草稿的数量 `draft_count`。整剧会连同所有季和单集一起删除。删除季只会自动转换该季已发布的单集。删除季或单集保留父剧的生命周期。
+3. 用户明确确认永久删除后，再用同一目标调用该工具，追加 `confirmed=true`、与预览 `name` 完全一致的 `confirmation_name` 和预览的 `version`。季使用父剧版本，单集使用自身版本。已发布目标先归档再转草稿，草稿和归档可直接删除。成功时 `deleted=true`，`deleted_media_count` 给出实际清理的媒体数量。上传前的本地源文件保留。
+
+下线与删除分步提交。失败后检查 `stage` 和已转草稿的 `drafted_ids`，归档成功后转草稿失败还会返回 `partial_transition`。遇到版本冲突须重新预览和确认。删除阶段的 `commit_status` 为 `unknown` 时先核查内容与媒体，切勿自动重试。若返回 `media_delete_finalization_failed`，数据库已提交删除，需检查存储和媒体清理结果。
 
 ### 修改访问范围和查找缺视频条目
 
