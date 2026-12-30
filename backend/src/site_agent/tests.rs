@@ -380,6 +380,16 @@ async fn search_model(
         "可见作品的停用题材" => {
             json!({"action":"start","patch":{"genres":["停用可见题材"]}})
         }
+        "同时匹配两种题材" => json!({"action":"start","patch":{
+            "kind":"movie","genres":["Orbit","Archive"],"genre_match":"all"
+        }}),
+        "只添加年份" => json!({"action":"refine","patch":{"year_min":2020}}),
+        "替换为另两种题材" => {
+            json!({"action":"refine","patch":{"genres":["ORBIT","Archive"]}})
+        }
+        "精确停用题材" => json!({"action":"start","patch":{"genres":["ORBIT"]}}),
+        "折叠唯一题材" => json!({"action":"start","patch":{"genres":["archive"]}}),
+        "折叠歧义题材" => json!({"action":"refine","patch":{"genres":["orbit"]}}),
         "冲突年份" => json!({"action":"refine","patch":{"year_min":2022,"year_max":2000}}),
         "恶意 SQL" => json!({"action":"start","patch":{"sql":"SELECT * FROM movie"}}),
         "伪造条目" => {
@@ -530,7 +540,7 @@ INSERT INTO agent_turn (viewer_id, prompt, reply, local_reply) VALUES
         "72000000-0000-0000-0000-000000000003"
     );
 
-    let local_next = ask_search(&state_without_model, owner, "再来一些", Some(anchor))
+    let local_next = ask_search(&state_without_model, owner, "看下一页", Some(anchor))
         .await
         .unwrap();
     assert_eq!(local_next["search"]["page"], 2);
@@ -733,8 +743,68 @@ FROM generate_series(1, 22) n;
             .contains("每批最多显示 10 部")
     );
 
+    // 同名的大小写变体各自关联可见影片；停用且未被引用的变体不能造成歧义。
+    db.execute_unprepared(
+        r#"
+INSERT INTO genre (id, name, sort_order, enabled) VALUES
+('73000000-0000-0000-0000-000000000004', 'Orbit', 3, true),
+('73000000-0000-0000-0000-000000000005', 'ORBIT', 4, false),
+('73000000-0000-0000-0000-000000000006', 'Archive', 5, true),
+('73000000-0000-0000-0000-000000000007', 'ARCHIVE', 6, false);
+INSERT INTO movie_genre (movie_id, genre_id) VALUES
+('71000000-0000-0000-0000-000000000001', '73000000-0000-0000-0000-000000000004'),
+('71000000-0000-0000-0000-000000000002', '73000000-0000-0000-0000-000000000005'),
+('71000000-0000-0000-0000-000000000001', '73000000-0000-0000-0000-000000000006'),
+('71000000-0000-0000-0000-000000000003', '73000000-0000-0000-0000-000000000006');
+"#,
+    )
+    .await
+    .unwrap();
+    let both = ask_search(&state, owner, "同时匹配两种题材", None)
+        .await
+        .unwrap();
+    assert_eq!(both["search"]["total"], 1);
+    let with_year = ask_search(&state, owner, "只添加年份", both["id"].as_str())
+        .await
+        .unwrap();
+    assert_eq!(with_year["search"]["total"], 1);
+    assert!(
+        with_year["search"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Orbit 和 Archive")
+    );
+    let replaced = ask_search(&state, owner, "替换为另两种题材", with_year["id"].as_str())
+        .await
+        .unwrap();
+    let exact = ask_search(&state, owner, "精确停用题材", None)
+        .await
+        .unwrap();
+    let unique = ask_search(&state, owner, "折叠唯一题材", None)
+        .await
+        .unwrap();
+    let ambiguous = ask_search(&state, owner, "折叠歧义题材", replaced["id"].as_str())
+        .await
+        .unwrap();
+    assert_eq!(
+        json!({
+            "replacement_total": replaced["search"]["total"],
+            "exact_title": exact["search"]["cards"][0]["name"],
+            "unique_total": unique["search"]["total"],
+            "ambiguous_search": ambiguous["search"],
+        }),
+        json!({
+            "replacement_total": 3,
+            "exact_title": "不可出站私密片二",
+            "unique_total": 2,
+            "ambiguous_search": null,
+        })
+    );
+    assert!(ambiguous["reply"].as_str().unwrap().contains("多个"));
+    assert!(ambiguous.get("search_notice").is_none());
+
     let calls = calls.lock().await;
-    assert_eq!(calls.len(), 17);
+    assert_eq!(calls.len(), 23);
     assert_eq!(
         calls[0]["messages"][1]["content"],
         "  寻找 70 分钟以内的科幻片 "

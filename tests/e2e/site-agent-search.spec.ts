@@ -4,6 +4,7 @@ import {
   AdminApi, baseURL, createMovieDraftWithMedia, createSeriesDraftWithMedia,
   type Genre, type Movie, type Series,
 } from "./helpers";
+import { insertAgentSearchFixture } from "./site-agent-search-fixture";
 
 const viewerPassword = "agent-search-viewer-password";
 const chatPath = "/api/viewer/agent/chat";
@@ -84,54 +85,49 @@ test("site agent refines a three-film search and restores it after playback and 
     const start = "找三部两小时以内的科幻电影";
     const refine = "只看 2020 年以后的";
     const detail = "第二部讲什么";
-    const initial: AgentSearchResult = {
-      turn_id: "90001", summary: "电影 · 题材 科幻 · 时长最多 120 分钟 · 最近发布",
+    const initial: Omit<AgentSearchResult, "turn_id"> = {
+      summary: "电影 · 全部可见 · 题材 科幻 · 时长最多 120 分钟 · 最近发布",
       page: 1, size: 3, total: 3, has_more: false, cards,
     };
-    const refined: AgentSearchResult = {
-      ...initial, turn_id: "90002", summary: "电影 · 题材 科幻 · 年份从 2021 起 · 时长最多 120 分钟 · 最近发布",
+    const refined = {
+      ...initial, summary: "电影 · 全部可见 · 题材 科幻 · 至少 2021 年 · 时长最多 120 分钟 · 最近发布",
       total: 2, cards: cards.slice(0, 2),
     };
-    const summaryReply = "已更新影片搜索。";
-    const detailReply = `电影《${cards[1].name}》\n简介：${cards[1].synopsis}`;
-    let detailReplies = 0;
-    // 仅替换两个固定模型请求及这两个合成轮次的续问和恢复。身份、初次历史、目录与媒体继续走真实服务。
+    let initialTurnId: string | undefined;
+    // 仅替换两个明确依赖模型的输入。用归属于该观看账号的夹具轮次连接真实详情、历史和媒体请求。
     await page.route((url) => url.pathname === chatPath, (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
       const { message, search_turn_id: anchor } = route.request().postDataJSON();
-      if (message === start && anchor === undefined) {
-        return route.fulfill({ json: { id: initial.turn_id, reply: summaryReply, search: initial } satisfies AgentReply });
-      }
-      if (message === refine && anchor === initial.turn_id) {
-        return route.fulfill({ json: { id: refined.turn_id, reply: summaryReply, search: refined } satisfies AgentReply });
-      }
-      if (message === detail && anchor === refined.turn_id) {
-        detailReplies += 1;
-        return route.fulfill({ json: { id: String(90002 + detailReplies), reply: detailReply } satisfies AgentReply });
-      }
-      return route.fallback();
+      const isStart = message === start && anchor === undefined;
+      const isRefine = message === refine && initialTurnId !== undefined && anchor === initialTurnId;
+      if (!isStart && !isRefine) return route.fallback();
+      const id = insertAgentSearchFixture(isStart ? "start" : "refine", viewer.id, genre.id, movies.map(movie => movie.id));
+      if (isStart) initialTurnId = id;
+      return route.fulfill({
+        json: { id, reply: "已更新影片搜索。", search: { ...(isStart ? initial : refined), turn_id: id } } satisfies AgentReply,
+      });
     });
-    await page.route((url) => url.pathname === historyPath && url.searchParams.get("search_turn_id") === refined.turn_id,
-      (route) => route.fulfill({ json: { items: [], next: null, active_search: refined } satisfies AgentHistory }));
 
     await page.setViewportSize({ width: 320, height: 780 });
     await page.goto("/");
     let dialog = await openAgent(page);
     const current = page.getByRole("region", { name: "当前搜索结果" });
-    await sendMessage(page, dialog, start, viewer.id);
+    const first = await sendMessage(page, dialog, start, viewer.id);
     await expect(current.getByRole("heading", { level: 4 })).toHaveText(cards.map((card) => card.name));
     const bounds = (await dialog.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
     await expect(current.getByText("共 3 部")).toBeVisible();
 
-    await sendMessage(page, dialog, refine, viewer.id, initial.turn_id);
+    const second = await sendMessage(page, dialog, refine, viewer.id, first.id);
     await expect(current.getByRole("heading", { level: 3 })).toHaveText(refined.summary);
     await expect(current.getByRole("heading", { level: 4 })).toHaveText(cards.slice(0, 2).map((card) => card.name));
     await expect(current.getByText("共 2 部")).toBeVisible();
     await expect(current.getByText("电影 · 2022 · 90 分钟 · 科幻", { exact: true })).toBeVisible();
 
-    await sendMessage(page, dialog, detail, viewer.id, refined.turn_id);
-    await expect(dialog.getByRole("log").getByRole("article").last()).toContainText(detailReply);
+    const firstDetail = await sendMessage(page, dialog, detail, viewer.id, second.id);
+    expect(firstDetail.reply).toContain(cards[1].synopsis);
+    await expect(dialog.getByRole("log").getByRole("article").last()).toContainText(cards[1].synopsis);
     const movie = movies[1];
     const playLink = current.getByRole("link", { name: `播放${movie.name}` });
     await current.getByRole("link", { name: `查看${movie.name}详情` }).focus();
@@ -143,12 +139,16 @@ test("site agent refines a three-film search and restores it after playback and 
     await page.reload();
     const restored = page.waitForResponse((response) => new URL(response.url()).pathname === historyPath);
     dialog = await openAgent(page);
-    expect(new URL((await restored).url()).searchParams.get("search_turn_id")).toBe(refined.turn_id);
+    const history = await restored;
+    expect(new URL(history.url()).searchParams.get("search_turn_id")).toBe(second.id);
+    expect(history.headers()["cache-control"]).toBe("private, no-store");
+    expect((await history.json() as AgentHistory).active_search?.turn_id).toBe(second.id);
     await expect(current.getByRole("heading", { level: 3 })).toHaveText(refined.summary);
     await expect(current.getByRole("heading", { level: 4 })).toHaveText(cards.slice(0, 2).map((card) => card.name));
-    await sendMessage(page, dialog, detail, viewer.id, refined.turn_id);
-    await expect(dialog.getByRole("log").getByRole("article").last()).toContainText(detailReply);
-    expect(detailReplies).toBe(2);
+    const secondDetail = await sendMessage(page, dialog, detail, viewer.id, second.id);
+    expect(secondDetail.id).not.toBe(firstDetail.id);
+    expect(secondDetail.reply).toBe(firstDetail.reply);
+    await expect(dialog.getByRole("log").getByRole("article").last()).toContainText(cards[1].synopsis);
   } finally {
     await admin.dispose();
   }
@@ -230,7 +230,7 @@ test("site agent lists private titles locally and reauthorizes movie and series 
     await current.getByRole("link", { name: `从第一集播放${series.name}` }).click();
     await expectVideo(page, `/series/${series.id}/play/${episode.id}`, episode.video!.url);
     await expect(page.getByRole("heading", { level: 1, name: "第 2 集 · 首个可播放单集" })).toBeVisible();
-    const next = await sendMessage(page, dialog, "下一批", viewer.id, anchor);
+    const next = await sendMessage(page, dialog, "看下一页", viewer.id, anchor);
     expect(next.search).toMatchObject({ turn_id: next.id, page: 2, size: 5 });
     expect(next.search!.cards.slice(0, 2).map((card) => card?.name)).toEqual([movies[1].name, movies[0].name]);
     await expect(current.getByText("第 2 批")).toBeVisible();

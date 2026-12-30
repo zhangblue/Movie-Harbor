@@ -375,8 +375,8 @@ pub(super) fn local_action(prompt: &str) -> Option<SearchAction> {
         .unwrap_or(request);
     let request = request.strip_suffix('吧').unwrap_or(request);
     match request {
-        "再来一些" | "再来一批" | "下一批" | "下一页" | "继续找" | "继续看" | "换一批"
-        | "还有吗" => {
+        "再来一些" | "再来一批" | "下一批" | "下一页" | "看下一页" | "继续找" | "继续看"
+        | "换一批" | "还有吗" => {
             return Some(SearchAction::Next {});
         }
         "去掉题材" | "清除题材" | "题材不限" => {
@@ -460,6 +460,10 @@ async fn apply_patch(
         .kind
         .apply_default(&mut criteria.kind, CatalogKind::All);
     patch.keyword.apply(&mut criteria.keyword);
+    // 新题材组默认按任一匹配；只改年份等其他字段时保留原题材匹配方式。
+    if !matches!(patch.genres, Change::Keep) {
+        criteria.genre_match = AgentGenreMatch::Any;
+    }
     patch
         .genre_match
         .apply_default(&mut criteria.genre_match, AgentGenreMatch::Any);
@@ -487,20 +491,20 @@ async fn apply_patch(
         Change::Clear => criteria.genres.clear(),
         Change::Set(names) if names.is_empty() => criteria.genres.clear(),
         Change::Set(names) => {
-            let Some(genres) = resolve_genres(db, names).await? else {
-                return Ok(Err("片库没有这个题材，请提供明确的站内题材。"));
+            criteria.genres = match resolve_genres(db, names).await? {
+                Ok(genres) => genres,
+                Err(message) => return Ok(Err(message)),
             };
-            criteria.genres = genres;
         }
     }
     Ok(Ok((criteria, capped)))
 }
 
-/// 解析启用题材和可见内容仍引用的停用题材，未知名称不触发查询。
+/// 按精确名称优先解析可用题材，折叠后无法唯一定位时提示用户提供名称。
 async fn resolve_genres(
     db: &DatabaseConnection,
     names: Vec<String>,
-) -> Result<Option<Vec<SearchGenre>>, StatusCode> {
+) -> Result<Result<Vec<SearchGenre>, &'static str>, StatusCode> {
     let enabled = genre::Entity::find()
         .filter(genre::Column::Enabled.eq(true))
         .all(db)
@@ -513,20 +517,24 @@ async fn resolve_genres(
             name: genre.name,
         })
         .collect::<Vec<_>>();
-    // 启用题材可产生合法空批，停用题材只能通过当前可见目录继续使用。
-    if names.iter().any(|name| {
-        !available
+    // 只有启用项无法精确命中时，才需查可见目录以纳入仍在使用的停用项。
+    if names
+        .iter()
+        .any(|name| !available.iter().any(|genre| genre.name == *name))
+    {
+        let enabled_ids = available
             .iter()
-            .any(|genre| genre.name.to_lowercase() == name.to_lowercase())
-    }) {
+            .map(|genre| genre.id)
+            .collect::<HashSet<_>>();
         available.extend(
             catalog::query::visible_genres(db, true)
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                 .into_iter()
                 .filter_map(|genre| {
-                    Some(SearchGenre {
-                        id: genre.id.parse().ok()?,
+                    let id = genre.id.parse().ok()?;
+                    (!enabled_ids.contains(&id)).then_some(SearchGenre {
+                        id,
                         name: genre.name,
                     })
                 }),
@@ -535,17 +543,26 @@ async fn resolve_genres(
     let mut found = HashSet::new();
     let mut resolved = Vec::new();
     for name in names {
-        let Some(genre) = available
-            .iter()
-            .find(|genre| genre.name.to_lowercase() == name.to_lowercase())
-        else {
-            return Ok(None);
+        let genre = if let Some(exact) = available.iter().find(|genre| genre.name == name) {
+            exact
+        } else {
+            let folded = name.to_lowercase();
+            let mut matches = available
+                .iter()
+                .filter(|genre| genre.name.to_lowercase() == folded);
+            let Some(first) = matches.next() else {
+                return Ok(Err("片库没有这个题材，请提供明确的站内题材。"));
+            };
+            if matches.next().is_some() {
+                return Ok(Err("有多个题材匹配，请提供题材的完整名称和大小写。"));
+            }
+            first
         };
         if found.insert(genre.id) {
             resolved.push(genre.clone());
         }
     }
-    Ok(Some(resolved))
+    Ok(Ok(resolved))
 }
 
 /// 依据已经验证账号归属的锚点执行动作；只有成功查出新批次才返回快照。

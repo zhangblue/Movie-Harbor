@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -153,4 +153,52 @@ test("creation rejects invalid ids and a symlinked generated root", (t) => {
     () => safety.createE2ERun({ ...roots, runId: "e".repeat(32), ownerToken: "owner" }),
     /generated root must be a real directory/,
   );
+});
+
+// 验证写入 .env 的固定值也覆盖 Compose 宿主插值，只有 E2E_PORT 可改验收端口。
+test("Compose receives the same isolated values as its env file despite inherited sentinels", (t) => {
+  const roots = fixture();
+  t.after(() => rmSync(roots.workspaceRoot, { recursive: true, force: true }));
+  const run = safety.createE2ERun({ ...roots, runId: "9".repeat(32), ownerToken: "compose-owner" });
+  const options = { port: "18123", initialPassword: "test-password", mcpDigest: "0".repeat(64) };
+  const baseline = safety.buildE2EComposeSettings({ E2E_PORT: "18123" }, run, options);
+  const compose = readFileSync(new URL("../../docker-compose.yml", import.meta.url), "utf8");
+  const composeVariables = [...new Set([...compose.matchAll(/\$\{([A-Z_][A-Z_0-9]*)/g)].map(([, name]) => name))];
+  assert.deepEqual(Object.keys(baseline.variables).sort(), composeVariables.sort());
+  const sentinels = Object.fromEntries(Object.keys(baseline.variables).map(key => [key, `inherited-${key}`]));
+  const actual = safety.buildE2EComposeSettings({ ...sentinels, E2E_PORT: "18123", PATH: "/tool-path" }, run, options);
+  assert.deepEqual(actual.variables, baseline.variables);
+  for (const [key, value] of Object.entries(actual.variables)) assert.equal(actual.environment[key], value, key);
+  assert.equal(actual.environment.PATH, "/tool-path");
+  assert.equal(actual.variables.APP_PORT, "18123");
+  assert.equal(actual.variables.PUBLIC_ORIGIN, "http://127.0.0.1:18123");
+  assert.equal(actual.variables.ALLOW_INSECURE_LAN_HTTP, "false");
+  assert.equal(actual.variables.DEEPSEEK_API_KEY, "");
+});
+
+// 验证助手夹具只能变更本轮 PostgreSQL 容器，标签、绑定目录或所有权缺失都必须拒绝。
+test("agent fixture target requires the owned Compose PostgreSQL bind", (t) => {
+  const roots = fixture();
+  t.after(() => rmSync(roots.workspaceRoot, { recursive: true, force: true }));
+  const run = safety.createE2ERun({ ...roots, runId: "8".repeat(32), ownerToken: "fixture-owner" });
+  const environment = { ...safety.buildE2EEnvironment({}, run), E2E_RUN_DIR: run.runDir };
+  const target = {
+    id: "b".repeat(64),
+    labels: { "com.docker.compose.project": run.project, "com.docker.compose.service": "postgres" },
+    mounts: [{ Type: "bind", Source: run.databaseDir, Destination: "/var/lib/postgresql/data", RW: true }],
+  };
+  assert.equal(safety.verifyE2EPostgresFixtureTarget(run, environment, target), target.id);
+  for (const labels of [{ ...target.labels, "com.docker.compose.project": "movie-harbor" }, { ...target.labels, "com.docker.compose.service": "api" }]) {
+    assert.throws(() => safety.verifyE2EPostgresFixtureTarget(run, environment, { ...target, labels }), /PostgreSQL fixture/);
+  }
+  for (const mount of [
+    { ...target.mounts[0], Source: "/production/data/postgres" },
+    { ...target.mounts[0], Type: "volume" },
+    { ...target.mounts[0], RW: false },
+  ]) {
+    assert.throws(() => safety.verifyE2EPostgresFixtureTarget(run, environment, { ...target, mounts: [mount] }), /PostgreSQL fixture/);
+  }
+  assert.throws(() => safety.verifyE2EPostgresFixtureTarget(run, { ...environment, DATABASE_HOST_DIR: "/other" }, target), /PostgreSQL fixture/);
+  writeFileSync(join(run.runDir, ".movie-harbor-e2e-owner"), JSON.stringify({ runId: run.runId, ownerToken: "other-owner" }));
+  assert.throws(() => safety.verifyE2EPostgresFixtureTarget(run, environment, target), /owner marker mismatch/);
 });
