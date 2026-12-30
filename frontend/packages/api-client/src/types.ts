@@ -326,8 +326,39 @@ export interface DeleteResultResponse {
 export type AgentAccountRole = "admin" | "viewer";
 // 描述管理员可以确认创建的草稿。
 export interface AgentDraft { kind: "movie" | "series"; name: string }
-// 表示已保存的回复及当前待确认的草稿操作。
-export interface AgentReply { id: string; reply: string; draft?: AgentDraft }
+// 搜索卡片使用的站内播放目标；剧集指向当前首个有效发布单集。
+export type AgentPlaybackTarget =
+  | { kind: "movie"; movie_id: string }
+  | { kind: "series"; series_id: string; episode_id: string };
+// 表示卡片可展示的站内元数据，详情及播放链接由目标标识构造。
+export interface AgentSearchCard {
+  name: string;
+  synopsis: string;
+  is_private: boolean;
+  year: number | null;
+  duration_seconds: number | null;
+  poster_url: string | null;
+  genres: PublicGenre[];
+  playback: AgentPlaybackTarget;
+}
+// 表示一批搜索结果；历史失效位置为 null，省略的总数无需重新推断。
+export interface AgentSearchResult {
+  turn_id: string;
+  summary: string;
+  page: number;
+  size: number;
+  total?: number;
+  has_more: boolean;
+  cards: Array<AgentSearchCard | null>;
+}
+// 表示保存的回复、可确认的草稿，以及可选的新搜索或锚点失效提示。
+export interface AgentReply {
+  id: string;
+  reply: string;
+  draft?: AgentDraft;
+  search?: AgentSearchResult;
+  search_notice?: string;
+}
 // 表示一轮已保存的问答及所属账号。
 export interface AgentTurn {
   id: string;
@@ -336,9 +367,15 @@ export interface AgentTurn {
   prompt: string;
   reply: string;
   created_at: string;
+  search?: AgentSearchResult;
 }
-// 表示按最新记录排序的历史页及下一页游标。
-export interface AgentHistory { items: AgentTurn[]; next: string | null }
+// 表示问答历史、分页游标和首屏可选的当前搜索或失效提示。
+export interface AgentHistory {
+  items: AgentTurn[];
+  next: string | null;
+  active_search?: AgentSearchResult;
+  search_notice?: string;
+}
 
 // 管理员审阅的日期边界使用 RFC 3339，开始时刻包含、结束时刻排除。
 export interface AgentAuditDateRange { startAt?: string; endBefore?: string }

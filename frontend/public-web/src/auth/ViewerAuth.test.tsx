@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearCsrfToken } from "@movie-harbor/api-client";
+import { clearCsrfToken, type AgentSearchResult } from "@movie-harbor/api-client";
 import { App } from "../app/App";
 import { deferred, json, movie, movieCard, series, seriesCard } from "../test/fixtures";
 import { hasAnonymousProgress, saveProgress } from "../player/progressStore";
@@ -30,18 +30,21 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 });
 // 身份测试结束后恢复媒体和网络实现，并清除令牌、页面及导航状态。
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); clearCsrfToken(); window.history.replaceState(null, "", "/"); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); clearCsrfToken(); sessionStorage.clear(); window.history.replaceState(null, "", "/"); });
 
 // 认证测试时创建可控制登录状态的模拟服务。
 function server(initial = false) {
-  const state = { authenticated: initial, username: "Summer", csrfToken: "viewer-csrf", sessionNetworkError: false, loginStatus: 200, passwordStatus: 204, logoutStatus: 204,
+  const state = { authenticated: initial, username: "Summer", viewerId: "viewer-1", csrfToken: "viewer-csrf", sessionNetworkError: false, loginStatus: 200, passwordStatus: 204, logoutStatus: 204,
     requests: [] as Array<{ url: URL; init?: RequestInit }>, catalogTotal: undefined as number | undefined, catalogResponse: undefined as Promise<Response> | undefined,
-    sessionResponse: undefined as Promise<Response> | undefined, writeResponse: undefined as Promise<Response> | undefined };
+    sessionResponse: undefined as Promise<Response> | undefined, writeResponse: undefined as Promise<Response> | undefined, agentSearch: undefined as AgentSearchResult | undefined };
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
     const url = new URL(input, "http://localhost");
     state.requests.push({ url, init });
     if (url.pathname === "/api/viewer/agent/history") {
-      return json({ items: [{ id: "17", account: state.username, account_role: "viewer", prompt: "之前问的片名", reply: "之前的回答", created_at: "2026-11-16T00:00:00Z" }], next: null });
+      return Response.json({
+        items: [{ id: "17", account: state.username, account_role: "viewer", prompt: "之前问的片名", reply: "之前的回答", created_at: "2026-11-16T00:00:00Z" }],
+        next: null, active_search: state.agentSearch,
+      });
     }
     if (url.pathname === "/api/viewer/agent/chat") {
       if (new Headers(init?.headers).get("x-csrf-token") !== state.csrfToken) return json({}, 403);
@@ -50,7 +53,7 @@ function server(initial = false) {
     if (url.pathname === "/api/viewer/session") {
       if (state.sessionResponse) return state.sessionResponse;
       if (state.sessionNetworkError) throw new TypeError("network unavailable");
-      return state.authenticated ? json({ viewer_id: "viewer-1", username: state.username, csrf_token: state.csrfToken }) : json({ error: "未登录" }, 401);
+      return state.authenticated ? json({ viewer_id: state.viewerId, username: state.username, csrf_token: state.csrfToken }) : json({ error: "未登录" }, 401);
     }
     if (url.pathname === "/api/viewer/login") {
       if (state.loginStatus !== 200) return json({ error: "account missing internal details" }, state.loginStatus);
@@ -631,4 +634,47 @@ it("restores agent history after viewer login", async () => {
   screen.getByLabelText("消息").focus();
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog", { name: "影片助手" })).toBeNull();
+});
+
+// 影片助手的详情链接使用公开站导航，离开目录后本轮输入和会话锚点仍在。
+it("routes agent results inside the public application and removes the anchor on logout", async () => {
+  const state = server(true);
+  state.agentSearch = {
+    turn_id: "31", summary: "电影 · 私密", total: 1, page: 1, size: 5, has_more: false,
+    cards: [{
+      name: "助手搜索命中", synopsis: "", is_private: true, year: null, duration_seconds: null,
+      poster_url: null, genres: [], playback: { kind: "movie", movie_id: movie.id },
+    }],
+  };
+  render(<App />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "影片助手" }));
+  const link = await screen.findByRole("link", { name: "查看助手搜索命中详情" });
+  await user.type(screen.getByLabelText("消息"), "第二部讲什么");
+  await user.click(link);
+  await waitFor(() => expect(window.location.pathname).toBe("/movies/movie-1"));
+  expect(screen.getByRole("dialog", { name: "影片助手" })).toBeVisible();
+  expect(screen.getByLabelText("消息")).toHaveValue("第二部讲什么");
+  await user.click(screen.getByRole("button", { name: "发送" }));
+  await screen.findByText("新回复");
+  const request = state.requests.find(({ url }) => url.pathname === "/api/viewer/agent/chat");
+  expect(JSON.parse(String(request?.init?.body))).toEqual({ message: "第二部讲什么", search_turn_id: "31" });
+  await user.click(screen.getByRole("button", { name: "退出登录" }));
+  await screen.findByRole("button", { name: "登录" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sessionStorage.getItem("movie-harbor:agent-search:viewer:viewer-1")).toBeNull();
+});
+
+// 其他标签页写入新 Cookie 后，首次打开必须先确认账号才能读取私密记录。
+it("checks the viewer identity before requesting agent history", async () => {
+  const state = server(true);
+  render(<App />);
+  const trigger = await screen.findByRole("button", { name: "影片助手" });
+  await screen.findByRole("link", { name: "查看远方来信详情" });
+  state.viewerId = "viewer-2";
+  state.username = "Winter";
+  fireEvent.click(trigger);
+  expect(await screen.findByText("Winter")).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(state.requests.some(({ url }) => url.pathname === "/api/viewer/agent/history")).toBe(false);
 });
