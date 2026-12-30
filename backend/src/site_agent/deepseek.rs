@@ -290,14 +290,21 @@ pub(super) fn tools(is_admin: bool) -> Vec<FunctionTool> {
         ),
         FunctionTool::new(
             "list_content",
-            "只在用户明确请求旧版文字片单时使用，每页 20 条。仅私密片单设置 private_only 为 true。找片和连续追问使用 catalog_search。",
+            "用户明确请求片单时使用，返回可点播卡片，默认每批 5 条，超过 10 条以 10 条为一批。仅私密片单设置 private_only 为 true。只有明确指定页码时才设置 page；继续翻页和搜索追问使用 catalog_search。",
             [
                 ("kind", kind()),
                 (
                     "page",
                     Property::Integer {
                         minimum: 1,
-                        maximum: 1_000_000,
+                        maximum: super::search::MAX_PAGE,
+                    },
+                ),
+                (
+                    "size",
+                    Property::Integer {
+                        minimum: 1,
+                        maximum: u64::MAX,
                     },
                 ),
                 ("private_only", Property::Boolean),

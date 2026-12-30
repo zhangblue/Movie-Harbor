@@ -448,6 +448,36 @@ INSERT INTO agent_turn (id, viewer_id, prompt, reply, search_snapshot) OVERRIDIN
     )
     .await;
     assert!(remaining["reply"].as_str().unwrap().contains("剧集三"));
+
+    // 超过一页当前历史的未知/损坏快照仍不应遮盖上一条可恢复锚点。
+    db.execute_unprepared(
+        r#"INSERT INTO agent_turn (id, viewer_id, prompt, reply, search_snapshot) OVERRIDING SYSTEM VALUE
+        SELECT id, '00000000-0000-0000-0000-000000000001', '不能恢复的查询', '不能恢复的查询',
+               CASE WHEN id % 2 = 0 THEN '{"version":9}'::jsonb ELSE '{"version":1,"page":0}'::jsonb END
+        FROM generate_series(1001, 1025) id;"#,
+    )
+    .await
+    .unwrap();
+    let (_, default_recovered) = read(&app, viewer_history, &viewer_cookie).await;
+    assert_eq!(default_recovered["active_search"]["turn_id"], "902");
+    assert!(
+        default_recovered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|turn| turn.get("search").is_none())
+    );
+    let (_, explicit_invalid) = read(
+        &app,
+        &format!("{viewer_history}?search_turn_id=1025"),
+        &viewer_cookie,
+    )
+    .await;
+    assert!(explicit_invalid.get("active_search").is_none());
+    assert_eq!(
+        explicit_invalid["search_notice"],
+        "这批搜索结果已不可用，请重新搜索。"
+    );
 }
 
 // 通过经过会话与 CSRF 校验的聊天路由提交请求，并检验每条个人响应的缓存边界。

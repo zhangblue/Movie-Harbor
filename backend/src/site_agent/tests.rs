@@ -82,6 +82,12 @@ INSERT INTO season (id, series_id, number) VALUES
 INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
 ('69300000-0000-0000-0000-000000000001', '69200000-0000-0000-0000-000000000001', 1, '已发布单集', 'published', '2026-01-01'),
 ('69300000-0000-0000-0000-000000000002', '69200000-0000-0000-0000-000000000001', 2, '草稿单集', 'draft', NULL);
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+SELECT hash::uuid, 'video/' || left(hash, 2) || '/' || hash || '.mp4', 'video.mp4', 'video/mp4', 1, 'video'
+FROM (SELECT lpad(n::text, 32, 'e') AS hash FROM generate_series(1, 3) n) assets;
+UPDATE movie SET video_asset_id = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1' WHERE name = '验收公片';
+UPDATE movie SET video_asset_id = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee2' WHERE name = '验收私片';
+UPDATE episode SET video_asset_id = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee3' WHERE name = '已发布单集';
 "#,
     )
     .await
@@ -123,8 +129,9 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
         )
         .await
         .unwrap();
-        assert!(response.reply.contains(expected), "{}", response.reply);
-        assert!(!response.reply.contains(excluded), "{}", response.reply);
+        let payload = serde_json::to_string(&response.0).unwrap();
+        assert!(payload.contains(expected), "{payload}");
+        assert!(!payload.contains(excluded), "{payload}");
     }
     let saved = history(&*db, Some(viewer), None, 20, HistoryDates::default())
         .await
@@ -192,6 +199,7 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
             "properties": {
                 "kind": {"type": "string", "enum": ["movie", "series"]},
                 "page": {"type": "integer", "minimum": 1, "maximum": 1_000_000},
+                "size": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
                 "private_only": {"type": "boolean"}
             },
             "additionalProperties": false
@@ -245,15 +253,14 @@ INSERT INTO episode (id, season_id, number, name, status, published_at) VALUES
             },
         )
         .await;
-        let reply = response
-            .map_err(|status| status.to_string())
-            .unwrap()
-            .0
-            .reply;
-        assert!(reply.contains("验收私片"));
-        assert_eq!(reply.contains("验收私剧"), include_series);
-        assert!(!reply.contains("验收公片"));
-        assert!(!reply.contains("验收私密草稿"));
+        let payload = serde_json::to_value(response.unwrap().0).unwrap();
+        assert_eq!(payload["search"]["turn_id"], payload["id"]);
+        assert_eq!(payload["search"]["size"], 5);
+        let cards = payload["search"]["cards"].to_string();
+        assert!(cards.contains("验收私片"));
+        assert_eq!(cards.contains("验收私剧"), include_series);
+        assert!(!cards.contains("验收公片"));
+        assert!(!cards.contains("验收私密草稿"));
     }
     let response = chat(
         &local_only,
@@ -345,7 +352,14 @@ async fn search_model(
 ) -> Json<Value> {
     let messages = request["messages"].as_array().unwrap();
     let prompt = messages.last().unwrap()["content"].as_str().unwrap().trim();
+    let tool = if matches!(prompt, "显示电影片单" | "显示第二批电影片单") {
+        "list_content"
+    } else {
+        "catalog_search"
+    };
     let action = match prompt {
+        "显示电影片单" => json!({"kind":"movie"}),
+        "显示第二批电影片单" => json!({"kind":"movie","page":2,"size":100}),
         "寻找 70 分钟以内的科幻片" => json!({"action":"start","patch":{
             "keyword":"共同词","genres":["测试科幻"],"max_duration_minutes":70,"size":1
         }}),
@@ -353,6 +367,9 @@ async fn search_model(
         "改成 2020 年及以后" => json!({"action":"refine","patch":{"year_min":2020}}),
         "恢复全部" | "验证写入失败" => json!({"action":"start"}),
         "找 100 部" => json!({"action":"start","patch":{"size":100}}),
+        "找 100 部完全不匹配的影片" => {
+            json!({"action":"start","patch":{"size":100,"keyword":"不存在的片名"}})
+        }
         "剧集 60 分钟以内" => {
             json!({"action":"start","patch":{"kind":"series","max_duration_minutes":60}})
         }
@@ -379,7 +396,7 @@ async fn search_model(
     calls.lock().await.push(request);
     Json(json!({"choices":[{"message":{
         "content":null,"tool_calls":[{
-            "id":"search_test","function":{"name":"catalog_search","arguments":action.to_string()}
+            "id":"search_test","function":{"name":tool,"arguments":action.to_string()}
         }]
     }}]}))
 }
@@ -640,8 +657,84 @@ INSERT INTO agent_turn (viewer_id, prompt, reply, local_reply) VALUES
     assert_eq!(new_next["search"]["total"], 2);
     assert_eq!(new_next["search"]["cards"][0]["name"], "不可出站私密片二");
 
+    let capped_empty = ask_search(&state, owner, "找 100 部完全不匹配的影片", Some(anchor))
+        .await
+        .unwrap();
+    assert_eq!(capped_empty["search"]["total"], 0);
+    assert_eq!(capped_empty["search"]["size"], 10);
+    assert!(
+        capped_empty["reply"]
+            .as_str()
+            .unwrap()
+            .contains("没有符合条件")
+    );
+    assert!(
+        capped_empty["reply"]
+            .as_str()
+            .unwrap()
+            .contains("每批最多显示 10 部")
+    );
+
+    // 既有锚点只含两部短片；各类片单都应生成自己的首批并用自己的规模翻页。
+    db.execute_unprepared(r#"
+INSERT INTO media_asset (id, storage_key, original_name, mime_type, byte_size, purpose)
+SELECT hash::uuid, 'video/' || left(hash, 2) || '/' || hash || '.mp4', 'video.mp4', 'video/mp4', 1, 'video'
+FROM (SELECT lpad(lpad(n::text, 2, '0'), 32, 'd') AS hash FROM generate_series(1, 22) n) assets;
+INSERT INTO movie (id, name, is_private, status, published_at, video_asset_id)
+SELECT gen_random_uuid(), '合成电影' || n, n <> 22, 'published', '2027-01-01'::date + n,
+       lpad(lpad(n::text, 2, '0'), 32, 'd')::uuid
+FROM generate_series(1, 22) n;
+"#).await.unwrap();
+
+    let private_catalog = ask_search(&state_without_model, owner, "私密电影列表", Some(anchor))
+        .await
+        .unwrap();
+    let general_catalog = ask_search(&state, owner, "显示电影片单", Some(anchor))
+        .await
+        .unwrap();
+
+    for (first, total, top, next_top) in [
+        (private_catalog, 23, "合成电影21", "合成电影16"),
+        (general_catalog, 25, "合成电影22", "合成电影17"),
+    ] {
+        assert_eq!(first["search"]["turn_id"], first["id"]);
+        assert_ne!(first["search"]["turn_id"], anchor);
+        assert_eq!(first["search"]["total"], total);
+        assert_eq!(first["search"]["page"], 1);
+        assert_eq!(first["search"]["size"], 5);
+        assert_eq!(first["search"]["has_more"], true);
+        assert_eq!(first["search"]["cards"][0]["name"], top);
+        assert_eq!(first["search"]["cards"].as_array().unwrap().len(), 5);
+        let next = ask_search(
+            &state_without_model,
+            owner,
+            "下一页",
+            first["search"]["turn_id"].as_str(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(next["search"]["page"], 2);
+        assert_eq!(next["search"]["total"], total);
+        assert_eq!(next["search"]["cards"][0]["name"], next_top);
+    }
+
+    let page = ask_search(&state, owner, "显示第二批电影片单", Some(anchor))
+        .await
+        .unwrap();
+    assert_eq!(page["search"]["turn_id"], page["id"]);
+    assert_eq!(page["search"]["page"], 2);
+    assert_eq!(page["search"]["size"], 10);
+    assert_eq!(page["search"]["total"], 25);
+    assert_eq!(page["search"]["cards"][0]["name"], "合成电影12");
+    assert!(
+        page["reply"]
+            .as_str()
+            .unwrap()
+            .contains("每批最多显示 10 部")
+    );
+
     let calls = calls.lock().await;
-    assert_eq!(calls.len(), 14);
+    assert_eq!(calls.len(), 17);
     assert_eq!(
         calls[0]["messages"][1]["content"],
         "  寻找 70 分钟以内的科幻片 "

@@ -101,12 +101,13 @@ pub struct Search {
     name: String,
 }
 
-// 接收目录筛选与页码，供模型逐页浏览账号可见的已发布内容。
+// 接收站内片单筛选与可选页码，搜索轮次和后续翻页由服务端维护。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListContent {
     kind: Option<ContentKind>,
     page: Option<u64>,
+    size: Option<u64>,
     #[serde(default)]
     private_only: bool,
 }
@@ -140,11 +141,11 @@ enum ContentKind {
 }
 
 impl ContentKind {
-    // 转换为现有目录过滤器使用的内容类型。
-    fn as_str(self) -> &'static str {
+    // 将工具可指定的两种类型转换为共用目录过滤值。
+    fn catalog_kind(self) -> CatalogKind {
         match self {
-            Self::Movie => "movie",
-            Self::Series => "series",
+            Self::Movie => CatalogKind::Movie,
+            Self::Series => CatalogKind::Series,
         }
     }
 }
@@ -199,7 +200,7 @@ pub fn classify_tool(name: &str, args: &str) -> Result<AgentTool, InvalidTool> {
         // 即使模型拿到了工具声明，后端仍独立检查它提交的页码和字段。
         "list_content" => {
             let list: ListContent = serde_json::from_str(args).map_err(|_| InvalidTool)?;
-            if !(1..=1_000_000).contains(&list.page.unwrap_or(1)) {
+            if !(1..=search::MAX_PAGE).contains(&list.page.unwrap_or(1)) || list.size == Some(0) {
                 return Err(InvalidTool);
             }
             Ok(AgentTool::List(list))
@@ -659,6 +660,7 @@ fn private_list_request(prompt: &str) -> Option<ListContent> {
     Some(ListContent {
         kind,
         page: None,
+        size: None,
         private_only: true,
     })
 }
@@ -695,7 +697,7 @@ async fn chat(
     } else if let Some(action) = search::local_action(prompt) {
         search::execute(&state.db, action, anchor.as_ref()).await?
     } else if let Some(list) = private_list_request(prompt) {
-        list_content(&state.db, list).await?
+        search::list(&state.db, list).await?
     } else {
         model_reply(state, owner, &input.message, anchor.as_ref()).await?
     };
@@ -798,7 +800,7 @@ async fn respond(
                 ..Default::default()
             }),
             Ok(AgentTool::Search(input)) => search_content(db, input, is_admin).await,
-            Ok(AgentTool::List(input)) => list_content(db, input).await,
+            Ok(AgentTool::List(input)) => search::list(db, input).await,
             Ok(AgentTool::CountContent(input)) => count_content(db, input).await,
             Ok(AgentTool::Counts(input)) => {
                 content_details(db, Some(ContentKind::Series), input.name, true).await
@@ -870,22 +872,15 @@ fn local_reply(reply: String, stored_reply: String) -> ChatReply {
     }
 }
 
-// 复用已有目录规则，在已经验证会话的助手路由中查询已发布的公开和私密条目。
+// 按用户提供的名称查询已发布目录，供原有文本搜索和按名详情回查。
 async fn catalog_content(
     db: &DatabaseConnection,
-    name: Option<String>,
+    name: String,
     kind: Option<ContentKind>,
-    page: Option<u64>,
-    private_only: bool,
 ) -> Result<catalog::dto::CatalogPage, StatusCode> {
     let filter = catalog::dto::CatalogFilter::try_from(catalog::dto::CatalogRequest {
-        q: name,
-        genres: None,
-        kind: kind.map(|kind| kind.as_str().to_owned()),
-        year: None,
-        page,
-        privacy: private_only.then(|| "private".to_owned()),
-        sort: None,
+        q: Some(name),
+        kind: kind.map(|kind| kind.catalog_kind().as_str().to_owned()),
         ..Default::default()
     })
     .map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -894,7 +889,7 @@ async fn catalog_content(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-// 为本地结果显示条目的类型及可见范围，供目录和同名提示复用。
+// 为本地文本搜索或详情显示条目类型和可见范围。
 fn content_label(name: &str, kind: &str, is_private: bool) -> String {
     let kind = if kind == "movie" { "电影" } else { "剧集" };
     let privacy = if is_private { "私密" } else { "公开" };
@@ -931,7 +926,7 @@ async fn search_content(
             .collect::<Vec<_>>();
         (page.total, lines)
     } else {
-        let page = catalog_content(db, Some(search.name), None, None, false).await?;
+        let page = catalog_content(db, search.name, None).await?;
         let lines = page
             .items
             .iter()
@@ -947,33 +942,14 @@ async fn search_content(
     Ok(local_reply(reply, "已在站点显示片名搜索结果。".to_owned()))
 }
 
-// 按目录分页在本地展示兼容片单，历史中仅保存通用文字。
-async fn list_content(
-    db: &DatabaseConnection,
-    input: ListContent,
-) -> Result<ChatReply, StatusCode> {
-    let page = catalog_content(db, None, input.kind, input.page, input.private_only).await?;
-    let mut reply = format!("片单第 {} 页，共 {} 部影片。", page.page, page.total);
-    for item in page.items {
-        reply.push('\n');
-        reply.push_str(&content_label(&item.name, &item.kind, item.is_private));
-    }
-    if page.page * page.size < page.total {
-        reply.push_str("\n还有下一页。");
-    }
-    Ok(local_reply(reply, "已在站点显示片单。".to_owned()))
-}
-
 // 直接查询分组计数并生成站内回复，片名和精确数量均不返回模型。
 async fn count_content(
     db: &DatabaseConnection,
     input: CountContent,
 ) -> Result<ChatReply, StatusCode> {
-    let kind = match input.kind {
-        Some(ContentKind::Movie) => CatalogKind::Movie,
-        Some(ContentKind::Series) => CatalogKind::Series,
-        None => CatalogKind::All,
-    };
+    let kind = input
+        .kind
+        .map_or(CatalogKind::All, ContentKind::catalog_kind);
     let allow_public = !matches!(input.privacy, CountPrivacy::Private);
     let allow_private = !matches!(input.privacy, CountPrivacy::Public);
     let (public, private) = catalog::query::published_counts(db, kind, allow_public, allow_private)
@@ -996,7 +972,7 @@ async fn find_content(
     kind: Option<ContentKind>,
     name: String,
 ) -> Result<Result<(ContentKind, Uuid), String>, StatusCode> {
-    let page = catalog_content(db, Some(name.clone()), kind, None, false).await?;
+    let page = catalog_content(db, name.clone(), kind).await?;
     // 目录还可能匹配简介。多个候选时，只有包含全部匹配项且片名唯一才会自动选定。
     let exact = page
         .items

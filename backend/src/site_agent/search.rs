@@ -1,12 +1,12 @@
 //! 把本地追问和模型动作合并为经校验的搜索，并从目录生成批次或详情。
 
-use super::{ChatReply, InvalidTool, append_metadata, content_label, local_reply};
+use super::{
+    ChatReply, ContentKind, InvalidTool, ListContent, append_metadata, content_label, local_reply,
+};
 use crate::{
     catalog::{
         self,
-        agent_search::{
-            AgentCatalogFilter, AgentCatalogPage, AgentContentRef, AgentGenreMatch, AgentVisibility,
-        },
+        agent_search::{AgentCatalogFilter, AgentContentRef, AgentGenreMatch, AgentVisibility},
         dto::{CatalogKind, CatalogSort},
     },
     entities::genre,
@@ -565,18 +565,40 @@ pub(super) async fn execute(
         }
         (SearchAction::Next {}, Some(anchor)) if anchor.page < MAX_PAGE => {
             // 快照的末批状态可能已过时，主动翻批按当前目录重新计算；新批为空时保留锚点。
-            let page = fetch_page(db, &anchor.criteria, anchor.page + 1).await?;
-            if page.items.is_empty() {
-                Ok(search_message("已到最后一批。"))
-            } else {
-                Ok(batch_reply(anchor.criteria.clone(), page, false))
-            }
+            query_batch(db, anchor.criteria.clone(), anchor.page + 1, false).await
         }
         (SearchAction::Next {}, Some(_)) => Ok(search_message("已到最后一批。")),
         (SearchAction::Detail { position }, Some(anchor)) => {
             ordinal_detail(db, &anchor.refs, position).await
         }
     }
+}
+
+/// 将明确请求的片单独立起批，沿用相同的搜索快照和后续翻页。
+pub(super) async fn list(
+    db: &DatabaseConnection,
+    input: ListContent,
+) -> Result<ChatReply, StatusCode> {
+    let requested_size = input.size.unwrap_or(DEFAULT_BATCH);
+    let criteria = SearchCriteria {
+        kind: input
+            .kind
+            .map_or(CatalogKind::All, ContentKind::catalog_kind),
+        visibility: if input.private_only {
+            AgentVisibility::Private
+        } else {
+            AgentVisibility::All
+        },
+        size: requested_size.min(MAX_BATCH),
+        ..Default::default()
+    };
+    query_batch(
+        db,
+        criteria,
+        input.page.unwrap_or(1),
+        requested_size > MAX_BATCH,
+    )
+    .await
 }
 
 /// 开始或修改筛选时先解析补丁，只有有效组合才查询首批。
@@ -589,38 +611,47 @@ async fn search_with_patch(
         Ok(updated) => updated,
         Err(message) => return Ok(search_message(message)),
     };
-    let page = fetch_page(db, &criteria, 1).await?;
-    Ok(batch_reply(criteria, page, capped))
+    query_batch(db, criteria, 1, capped).await
 }
 
-/// 查询同时供管理员和已登录普通用户查看的有效已发布目录。
-async fn fetch_page(
+/// 查询一次目录并构造可恢复批次。超量提示独立于结果是否为空。
+async fn query_batch(
     db: &DatabaseConnection,
-    criteria: &SearchCriteria,
+    criteria: SearchCriteria,
     page: u64,
-) -> Result<AgentCatalogPage, StatusCode> {
-    catalog::agent_search::search(db, &criteria.catalog_filter(page), true)
+    capped: bool,
+) -> Result<ChatReply, StatusCode> {
+    // 两种已登录账号共用有效发布目录。空首批可继续修改，空后续批保留已有锚点。
+    let batch = catalog::agent_search::search(db, &criteria.catalog_filter(page), true)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-}
-
-/// 从同一目录快照构造客户端结果与持久化快照，包括零结果首批。
-fn batch_reply(criteria: SearchCriteria, page: AgentCatalogPage, capped: bool) -> ChatReply {
-    let snapshot = SearchSnapshotV1::from_page(criteria, &page);
-    let reply = if page.items.is_empty() {
-        "没有符合条件的可播放影片，可以继续修改筛选。"
-    } else if capped {
-        "每批最多显示 10 部，可以继续翻页。"
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut reply = if page > 1 && batch.items.is_empty() {
+        search_message("已到最后一批。")
     } else {
-        "已找到符合条件的影片。"
+        let message = if batch.items.is_empty() {
+            "没有符合条件的可播放影片，可以继续修改筛选。"
+        } else {
+            "已找到符合条件的影片。"
+        };
+        ChatReply {
+            pending_search: Some(PendingSearch {
+                snapshot: SearchSnapshotV1::from_page(criteria, &batch),
+                cards: batch.items,
+            }),
+            ..search_message(message)
+        }
     };
-    ChatReply {
-        pending_search: Some(PendingSearch {
-            snapshot,
-            cards: page.items,
-        }),
-        ..search_message(reply)
+    if capped {
+        reply.reply.push_str("每批最多显示 10 部。");
+        if reply
+            .pending_search
+            .as_ref()
+            .is_some_and(|search| search.snapshot.has_more())
+        {
+            reply.reply.push_str("可以继续翻页。");
+        }
     }
+    Ok(reply)
 }
 
 /// 用原始一基序号回查单张卡和当前播放资格，不因删除或归档重排结果。

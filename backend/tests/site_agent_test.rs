@@ -106,6 +106,8 @@ fn validates_catalog_tool_calls() {
     assert!(classify_tool("list_content", "{}").is_ok());
     assert!(classify_tool("list_content", r#"{"kind":"movie","page":2}"#).is_ok());
     assert!(classify_tool("list_content", r#"{"page":0}"#).is_err());
+    assert!(classify_tool("list_content", r#"{"size":0}"#).is_err());
+    assert!(classify_tool("list_content", r#"{"size":100}"#).is_ok());
     assert!(classify_tool("list_content", r#"{"include_private":true}"#).is_err());
     assert!(
         classify_tool(

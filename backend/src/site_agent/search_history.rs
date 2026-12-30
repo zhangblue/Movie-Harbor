@@ -169,7 +169,7 @@ pub(super) async fn load_anchor(
 ) -> Result<Option<(i64, SearchSnapshotV1)>, StatusCode> {
     use agent_turn::Column;
 
-    let mut query = HistoryDates::default()
+    let query = HistoryDates::default()
         .filter(agent_turn::Entity::find(), Some(owner))
         .filter(Column::SearchSnapshot.is_not_null())
         .select_only()
@@ -182,15 +182,38 @@ pub(super) async fn load_anchor(
             return Ok(None);
         }
         // 显式无效轮次和其他账号轮次统一表现为缺失，禁止切换到最新轮次。
-        query = query.filter(Column::Id.eq(id));
+        let row = query
+            .filter(Column::Id.eq(id))
+            .into_tuple::<(i64, Value)>()
+            .one(db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        return Ok(row.and_then(|(id, value)| Some((id, SearchSnapshotV1::parse(value)?))));
     }
-    let row = query
-        .order_by_desc(Column::Id)
-        .into_tuple::<(i64, Value)>()
-        .one(db)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(row.and_then(|(id, value)| Some((id, SearchSnapshotV1::parse(value)?))))
+
+    // 默认恢复只使用可理解的快照。按游标分批读取，防止无效记录遮盖有效锚点。
+    let query = query.order_by_desc(Column::Id).limit(20);
+    let mut before = None;
+    loop {
+        let mut page = query.clone();
+        if let Some(id) = before {
+            page = page.filter(Column::Id.lt(id));
+        }
+        let rows = page
+            .into_tuple::<(i64, Value)>()
+            .all(db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        before = rows.last().map(|(id, _)| *id);
+        for (id, value) in rows {
+            if let Some(snapshot) = SearchSnapshotV1::parse(value) {
+                return Ok(Some((id, snapshot)));
+            }
+        }
+        if before.is_none() {
+            return Ok(None);
+        }
+    }
 }
 
 /// 在个人历史加载时一次回查该页和首屏锚点的引用，管理员审阅不调用此流程。
