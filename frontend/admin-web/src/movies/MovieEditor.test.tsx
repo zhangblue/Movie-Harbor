@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearCsrfToken, setCsrfToken, type JsonValue, type MovieResponse } from "@movie-harbor/api-client";
 import { MovieEditor } from "./MovieEditor";
+import { PosterPicker } from "./PosterPicker";
 import { App } from "../app/App";
 import { adminContentItem, adminContentPage, deferred, json, movie, requestFormData, requestJson, session, type Request } from "../test/server";
 import { installUploadXhr } from "../test/uploadXhr";
@@ -428,6 +429,24 @@ it("shows structured publish validation without losing the draft", async () => {
   expect(within(errors).getAllByRole("listitem").map((x) => x.textContent)).toEqual(["名称", "可播放视频"]);
   expect(errors).not.toHaveTextContent("海报");
   expect(screen.getByLabelText("名称")).toBeEnabled();
+});
+
+// 在首帧提交时模拟图片立即失败，确认初始化不会抹掉错误，也不会把错误带给新地址。
+it("keeps an immediate poster failure until the preview source changes", () => {
+  const poster = movie().poster!;
+  const props = { onSelect: vi.fn(), file: null, readOnly: false, disabled: false };
+  // 容器 ref 在 DOM 已挂载、被动副作用执行前触发，稳定覆盖快速加载失败的顺序。
+  function failOnMount(container: HTMLDivElement | null) {
+    container?.querySelector("img")?.dispatchEvent(new Event("error"));
+  }
+  const { rerender } = render(<div ref={failOnMount}><PosterPicker {...props} current={poster} /></div>);
+  expect(document.querySelector(".poster-blank")).toHaveAttribute("aria-hidden", "true");
+  expect(screen.queryByRole("img", { name: "当前海报预览" })).not.toBeInTheDocument();
+  expect(screen.queryByText("点击替换海报")).not.toBeInTheDocument();
+
+  rerender(<div ref={failOnMount}><PosterPicker {...props} current={{ ...poster, url: "/media/new.webp" }} /></div>);
+  expect(screen.getByRole("img", { name: "当前海报预览" })).toHaveAttribute("src", "/media/new.webp");
+  expect(screen.getByText("点击替换海报")).toBeInTheDocument();
 });
 
 // 验证空海报和预览失败均使用无障碍隐藏的占位图。
