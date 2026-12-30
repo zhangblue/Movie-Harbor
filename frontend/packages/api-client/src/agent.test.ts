@@ -26,3 +26,16 @@ it("仅在提供时将搜索轮次传给聊天和历史接口", async () => {
   expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ message: "找电影" });
   expect(JSON.parse(String(fetch.mock.calls[1][1].body))).toEqual({ message: "第二部讲什么", search_turn_id: "27" });
 });
+
+// 普通用户可用已知身份绑定聊天和历史请求，管理员与旧客户端继续使用原契约。
+it("仅为指定身份的普通用户助手请求发送身份请求头", async () => {
+  // 记录请求头，验证身份与其他查询参数独立发送。
+  const fetch = vi.fn(async (_url: string, _options: RequestInit) => Response.json({}));
+  vi.stubGlobal("fetch", fetch);
+  await chatWithAgent("viewer", "找电影", "27", "viewer-a");
+  await listAgentHistory("viewer", "25", undefined, "viewer-a");
+  await chatWithAgent("admin", "找电影", undefined, "harbor-admin");
+  await listAgentHistory("viewer");
+  expect(fetch.mock.calls.map(([, options]) => new Headers(options.headers).get("X-MH-Agent-Viewer-Id")))
+    .toEqual(["viewer-a", "viewer-a", null, null]);
+});

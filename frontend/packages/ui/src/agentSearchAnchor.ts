@@ -5,13 +5,13 @@ export function agentSearchStorageKey(role: AgentAccountRole, accountId: string)
   return `movie-harbor:agent-search:${role}:${encodeURIComponent(accountId)}`;
 }
 
-// 打开浮窗时读取本标签页的锚点；浏览器禁止存储时由浮窗保留内存引用。
+// 打开浮窗时读取本标签页待核验的轮次；浏览器禁止存储时由浮窗保留内存引用。
 export function readAgentSearchAnchor(key: string): string | undefined {
   try { return window.sessionStorage.getItem(key) ?? undefined; }
   catch { return undefined; }
 }
 
-// 搜索更新或失效时只写入或移除轮次标识，恢复时仍须由后端校验。
+// 只保存所选轮次标识；更新搜索时更换，切换身份时移除。
 export function writeAgentSearchAnchor(key: string, anchor?: string) {
   try {
     if (anchor === undefined) window.sessionStorage.removeItem(key);

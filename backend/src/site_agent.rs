@@ -258,7 +258,7 @@ pub fn router(auth_state: AuthState) -> Result<Router, reqwest::Error> {
         .route("/api/viewer/agent/history", get(viewer_history))
         .route_layer(middleware::from_fn_with_state(
             auth_state,
-            viewer_auth::routes::require_session,
+            viewer_auth::routes::require_agent_session,
         ));
     // 在解析聊天 JSON 前限制请求体大小，文本本身另有字符数校验。
     Ok(admin

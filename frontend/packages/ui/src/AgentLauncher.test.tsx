@@ -66,7 +66,7 @@ it("按标签页锚点恢复可用卡片及缺失条目的原序号", async () =
   const dialog = await open();
   const results = await dialog.findByRole("region", { name: "当前搜索结果" });
   const cards = within(results).getAllByRole("listitem");
-  expect(listAgentHistory).toHaveBeenCalledWith("viewer", undefined, "21");
+  expect(listAgentHistory).toHaveBeenCalledWith("viewer", undefined, "21", "viewer-a");
   expect(within(cards[0]).getByRole("link", { name: "查看遥远星河详情" }).getAttribute("href")).toBe("/movies/movie-a");
   expect(within(cards[0]).getByRole("link", { name: "播放遥远星河" }).getAttribute("href")).toBe("/movies/movie-a/play");
   expect(cards[0].querySelector(".poster-blank")).not.toBeNull();
@@ -132,15 +132,15 @@ it("下一轮与重试沿用锚点，只有新的搜索批次推进锚点", asyn
   expect(zero.closest("section")?.textContent).toContain("没有匹配影片");
   send("去掉年份");
   await screen.findByText("请补充条件。");
-  expect(chatWithAgent).toHaveBeenNthCalledWith(1, "viewer", "第二部讲什么", "21");
-  expect(chatWithAgent).toHaveBeenNthCalledWith(2, "viewer", "第二部讲什么", "21");
-  expect(chatWithAgent).toHaveBeenNthCalledWith(3, "viewer", "只看 2022 年的", "21");
-  expect(chatWithAgent).toHaveBeenNthCalledWith(4, "viewer", "去掉年份", "23");
+  expect(chatWithAgent).toHaveBeenNthCalledWith(1, "viewer", "第二部讲什么", "21", "viewer-a");
+  expect(chatWithAgent).toHaveBeenNthCalledWith(2, "viewer", "第二部讲什么", "21", "viewer-a");
+  expect(chatWithAgent).toHaveBeenNthCalledWith(3, "viewer", "只看 2022 年的", "21", "viewer-a");
+  expect(chatWithAgent).toHaveBeenNthCalledWith(4, "viewer", "去掉年份", "23", "viewer-a");
   expect(sessionStorage.getItem(key)).toBe("23");
 });
 
-// 请求明确失效时清除锚点，聊天回复内的提示只展示一次。
-it("清除聊天已失效的锚点并直接显示服务端回复", async () => {
+// 请求明确失效时清除活动批次，保留供恢复复核的引用；聊天提示只展示一次。
+it("停用聊天已失效的锚点并直接显示服务端回复", async () => {
   vi.mocked(listAgentHistory).mockResolvedValue({ items: [{
     id: "21", account: "viewer-a", account_role: "viewer", prompt: "找科幻", reply: "已查找。",
     created_at: "", search: batch,
@@ -155,14 +155,14 @@ it("清除聊天已失效的锚点并直接显示服务端回复", async () => {
   await screen.findByText(invalid);
   expect(screen.getAllByText(invalid)).toHaveLength(1);
   expect(screen.queryByRole("link", { name: "查看遥远星河详情" })).toBeNull();
-  expect(sessionStorage.getItem(key)).toBeNull();
+  expect(sessionStorage.getItem(key)).toBe("21");
   send("查找新片");
   await screen.findByText("开始新的搜索。");
-  expect(chatWithAgent).toHaveBeenLastCalledWith("viewer", "查找新片", undefined);
+  expect(chatWithAgent).toHaveBeenLastCalledWith("viewer", "查找新片", undefined, "viewer-a");
 });
 
-// 后端明确拒绝恢复时保留旧文本记录并移除同一次查询的卡片和引用。
-it("展示服务端的恢复提示并清除过期的本地锚点", async () => {
+// 后端明确拒绝恢复时保留旧文本记录与待核验引用，并移除同一次查询的卡片。
+it("展示服务端的恢复提示并停用过期的本地锚点", async () => {
   sessionStorage.setItem(key, "21");
   vi.mocked(listAgentHistory).mockResolvedValue({ items: [{
     id: "21", account: "viewer-a", account_role: "viewer", prompt: "找科幻", reply: "已查找。",
@@ -173,7 +173,7 @@ it("展示服务端的恢复提示并清除过期的本地锚点", async () => {
   expect((await screen.findByText(invalid)).getAttribute("role")).toBe("status");
   expect(screen.getByText("已查找。")).toBeTruthy();
   expect(screen.queryByRole("link", { name: "查看遥远星河详情" })).toBeNull();
-  expect(sessionStorage.getItem(key)).toBeNull();
+  expect(sessionStorage.getItem(key)).toBe("21");
 });
 
 // 使用两个窗口各自的会话存储模拟同账号在两个标签页打开、分别查询后刷新。
@@ -208,8 +208,8 @@ it("在两个同账号标签页中保留各自最近的查询", async () => {
   await screen.findByText(batch.summary);
   expect(firstStorage.getItem(key)).toBe("21");
   expect(otherStorage.getItem(key)).toBe("31");
-  expect(listAgentHistory).toHaveBeenNthCalledWith(2, "viewer", undefined, undefined);
-  expect(listAgentHistory).toHaveBeenNthCalledWith(3, "viewer", undefined, "21");
+  expect(listAgentHistory).toHaveBeenNthCalledWith(2, "viewer", undefined, undefined, "viewer-a");
+  expect(listAgentHistory).toHaveBeenNthCalledWith(3, "viewer", undefined, "21", "viewer-a");
 });
 
 // 切换身份时仅保留新账号的结果和锚点，旧请求不能重新写入已清理的存储。
@@ -265,6 +265,49 @@ it("在浏览器禁止会话存储时保留内存锚点", async () => {
   await screen.findByText(batch.summary);
   send("第一部讲什么");
   await screen.findByText("已查详情。");
-  expect(listAgentHistory).toHaveBeenNthCalledWith(2, "viewer", undefined, "21");
-  expect(chatWithAgent).toHaveBeenCalledWith("viewer", "第一部讲什么", "21");
+  expect(listAgentHistory).toHaveBeenNthCalledWith(2, "viewer", undefined, "21", "viewer-a");
+  expect(chatWithAgent).toHaveBeenCalledWith("viewer", "第一部讲什么", "21", "viewer-a");
+});
+
+// 首屏临时故障后，重试必须使用原引用，成功前不允许发送脱离上下文的消息。
+it("历史重新载入前禁用发送，并使用同一个锚点重试", async () => {
+  sessionStorage.setItem(key, "21");
+  vi.mocked(listAgentHistory)
+    .mockRejectedValueOnce(new Error("history unavailable"))
+    .mockResolvedValueOnce({ items: [], next: null, active_search: batch });
+  render(<AgentLauncher {...viewer} />);
+  await open();
+  await screen.findByRole("alert");
+  expect((screen.getByLabelText("消息") as HTMLTextAreaElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(sessionStorage.getItem(key)).toBe("21");
+  fireEvent.click(screen.getByRole("button", { name: "重试加载对话" }));
+  await screen.findByRole("region", { name: "当前搜索结果" });
+  expect(vi.mocked(listAgentHistory).mock.calls).toEqual([
+    ["viewer", undefined, "21", "viewer-a"], ["viewer", undefined, "21", "viewer-a"],
+  ]);
+  expect((screen.getByLabelText("消息") as HTMLTextAreaElement).disabled).toBe(false);
+});
+
+// 明确失效后，标签页复核同一个旧引用，重新打开助手不会跳到其他标签页的查询。
+it("重新打开后仍复核已失效引用，直至新搜索替换它", async () => {
+  sessionStorage.setItem(key, "21");
+  vi.mocked(listAgentHistory).mockImplementation(async (_role, _before, anchor) => {
+    return anchor === "21"
+      ? { items: [], next: null, search_notice: invalid }
+      : { items: [], next: null, active_search: { ...batch, turn_id: "99" } };
+  });
+  vi.mocked(chatWithAgent).mockResolvedValue({ id: "22", reply: "新搜索。", search: { ...batch, turn_id: "22" } });
+  render(<AgentLauncher {...viewer} />);
+  await open();
+  await screen.findByText(invalid);
+  fireEvent.click(screen.getByRole("button", { name: "关闭影片助手" }));
+  await open();
+  await screen.findByText(invalid);
+  expect(screen.queryByRole("region", { name: "当前搜索结果" })).toBeNull();
+  expect(listAgentHistory).toHaveBeenLastCalledWith("viewer", undefined, "21", "viewer-a");
+  send("查找新片");
+  await screen.findByText("新搜索。");
+  expect(chatWithAgent).toHaveBeenCalledWith("viewer", "查找新片", undefined, "viewer-a");
+  expect(sessionStorage.getItem(key)).toBe("22");
 });

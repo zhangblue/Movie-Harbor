@@ -9,7 +9,7 @@ use movie_harbor_api::{
     entities::{admin_user, viewer_user},
     site_agent, viewer_auth,
 };
-use sea_orm::{ConnectionTrait, EntityTrait};
+use sea_orm::{ConnectionTrait, EntityTrait, PaginatorTrait};
 use serde_json::Value;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -477,6 +477,137 @@ INSERT INTO agent_turn (id, viewer_id, prompt, reply, search_snapshot) OVERRIDIN
     assert_eq!(
         explicit_invalid["search_notice"],
         "这批搜索结果已不可用，请重新搜索。"
+    );
+}
+
+// 模拟会话校验后发生 Cookie 切换，普通用户的历史与聊天都拒绝旧页面身份。
+#[tokio::test]
+async fn viewer_agent_requests_bind_to_the_authenticated_account() {
+    let db = support::TestDatabase::migrated("agent_viewer_request_binding").await;
+    db.execute_unprepared(
+        r#"
+        INSERT INTO viewer_user (id, username, normalized_username, password_hash) VALUES
+          ('00000000-0000-0000-0000-000000000001', 'Alice', 'alice', 'unused'),
+          ('00000000-0000-0000-0000-000000000002', 'Bob', 'bob', 'unused');
+        INSERT INTO agent_turn (viewer_id, prompt, reply) VALUES
+          ('00000000-0000-0000-0000-000000000002', 'Bob 的私密历史', '只能由 Bob 读取');
+        "#,
+    )
+    .await
+    .unwrap();
+    let bob = viewer_user::Entity::find_by_id(
+        "00000000-0000-0000-0000-000000000002"
+            .parse::<uuid::Uuid>()
+            .unwrap(),
+    )
+    .one(&*db)
+    .await
+    .unwrap()
+    .unwrap();
+    let token = viewer_auth::session::create(&*db, &bob).await.ok().unwrap();
+    let cookie = format!("mh_viewer_session={token}");
+    let app = site_agent::router(AuthState {
+        db: db.connection(),
+        cookie_secure: false,
+        origin_policy: OriginPolicy::new("http://localhost:8080".parse().unwrap(), false),
+        trust_proxy_headers: false,
+        trusted_proxy_secret_digest: None,
+        mcp_api_key_digest: None,
+        limits: Default::default(),
+        password_work: Arc::new(tokio::sync::Semaphore::new(2)),
+    })
+    .unwrap();
+    let history_path = "/api/viewer/agent/history";
+
+    // 旧客户端可省略身份头，匹配的浏览器也必须读取到自己的历史。
+    for hint in [None, Some(bob.id.to_string())] {
+        let mut request = Request::get(history_path)
+            .header("host", "localhost:8080")
+            .header("cookie", &cookie);
+        if let Some(hint) = hint {
+            request = request.header("x-mh-agent-viewer-id", hint);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "private, no-store");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(
+            std::str::from_utf8(&bytes)
+                .unwrap()
+                .contains("Bob 的私密历史")
+        );
+    }
+
+    // 即使 Cookie 与 CSRF 已切换到 Bob，Alice 的旧页面也不能查询或保存 Bob 的对话。
+    for hints in [
+        vec!["00000000-0000-0000-0000-000000000001"],
+        vec!["invalid"],
+        vec![
+            "00000000-0000-0000-0000-000000000002",
+            "00000000-0000-0000-0000-000000000001",
+        ],
+    ] {
+        for (method, path, body, csrf) in [
+            ("GET", history_path, "", String::new()),
+            (
+                "POST",
+                "/api/viewer/agent/chat",
+                r#"{"message":"列出私密电影"}"#,
+                auth::csrf::token(&token),
+            ),
+            (
+                "POST",
+                "/api/viewer/agent/chat",
+                r#"{"message":"哪部适合晚上看？"}"#,
+                auth::csrf::token(&token),
+            ),
+            (
+                "POST",
+                "/api/viewer/agent/chat",
+                r#"{"message":"列出私密电影"}"#,
+                "stale-csrf".into(),
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "localhost:8080")
+                .header("origin", "http://localhost:8080")
+                .header("cookie", &cookie)
+                .header("x-csrf-token", csrf)
+                .header("content-type", "application/json");
+            for hint in &hints {
+                request = request.header("x-mh-agent-viewer-id", *hint);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {hints:?}"
+            );
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            assert!(
+                !std::str::from_utf8(&bytes)
+                    .unwrap()
+                    .contains("Bob 的私密历史")
+            );
+        }
+    }
+    assert_eq!(
+        movie_harbor_api::entities::agent_turn::Entity::find()
+            .count(&*db)
+            .await
+            .unwrap(),
+        1
     );
 }
 

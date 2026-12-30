@@ -658,6 +658,9 @@ it("routes agent results inside the public application and removes the anchor on
   await user.click(screen.getByRole("button", { name: "发送" }));
   await screen.findByText("新回复");
   const request = state.requests.find(({ url }) => url.pathname === "/api/viewer/agent/chat");
+  const history = state.requests.find(({ url }) => url.pathname === "/api/viewer/agent/history");
+  expect(new Headers(history?.init?.headers).get("X-MH-Agent-Viewer-Id")).toBe("viewer-1");
+  expect(new Headers(request?.init?.headers).get("X-MH-Agent-Viewer-Id")).toBe("viewer-1");
   expect(JSON.parse(String(request?.init?.body))).toEqual({ message: "第二部讲什么", search_turn_id: "31" });
   await user.click(screen.getByRole("button", { name: "退出登录" }));
   await screen.findByRole("button", { name: "登录" });
@@ -677,4 +680,27 @@ it("checks the viewer identity before requesting agent history", async () => {
   expect(await screen.findByText("Winter")).toBeVisible();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(state.requests.some(({ url }) => url.pathname === "/api/viewer/agent/history")).toBe(false);
+});
+
+// Cookie 已换人但会话服务暂不可用时，保留现有公开站状态并阻止任何个人助手读取。
+it("blocks assistant history when the viewer cannot be verified", async () => {
+  const state = server(true);
+  render(<App />);
+  const trigger = await screen.findByRole("button", { name: "影片助手" });
+  await screen.findByRole("link", { name: "查看远方来信详情" });
+  sessionStorage.setItem("movie-harbor:agent-search:viewer:viewer-1", "31");
+  state.viewerId = "viewer-2";
+  state.username = "Winter";
+  state.sessionNetworkError = true;
+  fireEvent.click(trigger);
+  const dialog = within(screen.getByRole("dialog", { name: "影片助手" }));
+  await dialog.findByRole("alert");
+  expect(state.requests.some(({ url }) => url.pathname === "/api/viewer/agent/history")).toBe(false);
+  expect(dialog.getByLabelText("消息")).toBeDisabled();
+  expect(sessionStorage.getItem("movie-harbor:agent-search:viewer:viewer-1")).toBe("31");
+  state.sessionNetworkError = false;
+  fireEvent.click(dialog.getByRole("button", { name: "重试加载对话" }));
+  expect(await screen.findByText("Winter")).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sessionStorage.getItem("movie-harbor:agent-search:viewer:viewer-1")).toBeNull();
 });

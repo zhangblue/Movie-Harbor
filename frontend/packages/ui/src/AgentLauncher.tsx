@@ -24,7 +24,7 @@ interface AgentLauncherProps {
 interface AnchorMemory { scope: string; anchor?: string }
 
 // 将标签页的锚点、身份世代及可用性传给浮窗内的会话组件。
-interface AgentChatProps extends Pick<AgentLauncherProps, "role" | "onExpired" | "onConfirmDraft" | "isSessionCurrent" | "validateSession"> {
+interface AgentChatProps extends Pick<AgentLauncherProps, "role" | "accountId" | "onExpired" | "onConfirmDraft" | "isSessionCurrent" | "validateSession"> {
   scope: string;
   storageKey: string;
   anchorMemory: RefObject<AnchorMemory | undefined>;
@@ -69,12 +69,14 @@ export function AgentLauncher(props: AgentLauncherProps) {
 }
 
 // 显示当前账号问答、输入和待处理操作，供浮层打开期间使用。
-function AgentChat({ role, onExpired, onConfirmDraft, scope, storageKey, anchorMemory, isSessionCurrent, validateSession }: AgentChatProps) {
+function AgentChat({ role, accountId, onExpired, onConfirmDraft, scope, storageKey, anchorMemory, isSessionCurrent, validateSession }: AgentChatProps) {
   const [turns, setTurns] = useState<AgentTurn[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [draft, setDraft] = useState<AgentDraft>();
-  const [loading, setLoading] = useState(true);
+  const [historyState, setHistoryState] = useState<"loading" | "error" | "ready">("loading");
+  const [historyAttempt, setHistoryAttempt] = useState(0);
+  const viewerId = role === "viewer" ? accountId : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -110,9 +112,12 @@ function AgentChat({ role, onExpired, onConfirmDraft, scope, storageKey, anchorM
     const current = () => !ignore && active.current && (requestContext.current.isSessionCurrent?.() ?? true);
     async function restoreHistory() {
       // 核对当前 Cookie 仍属于同一账号，再取回包含私密结果的个人历史。
-      if (validateSession && !(await validateSession())) return;
+      if (validateSession && !(await validateSession())) {
+        if (current()) setHistoryState("error");
+        return;
+      }
       if (!current()) return;
-      const page = await listAgentHistory(role, undefined, anchor);
+      const page = await listAgentHistory(role, undefined, anchor, viewerId);
       if (!current()) return;
       setTurns(page.items);
       setNext(page.next);
@@ -121,17 +126,19 @@ function AgentChat({ role, onExpired, onConfirmDraft, scope, storageKey, anchorM
         setSearchNotice(page.search_notice);
         if (anchor) setInvalidAnchors([anchor]);
       }
-      const restored = page.active_search?.turn_id;
-      anchorMemory.current = { scope, anchor: restored };
-      writeAgentSearchAnchor(storageKey, restored);
+      // 过期引用不能继续聊天，但保留给下次打开再次核验，避免改指其他标签页的搜索。
+      const reference = page.active_search?.turn_id ?? (page.search_notice ? anchor : undefined);
+      anchorMemory.current = { scope, anchor: reference };
+      writeAgentSearchAnchor(storageKey, reference);
+      setHistoryState("ready");
     }
     void restoreHistory().catch((cause: CaughtValue) => {
       if (!current()) return;
       if (cause instanceof ApiError && cause.status === 401) requestContext.current.onExpired();
-      else setError("对话记录未能加载，关闭后可重新打开。");
-    }).finally(() => { if (current()) setLoading(false); });
+      else setHistoryState("error");
+    });
     return () => { ignore = true; };
-  }, [role, scope, storageKey, anchorMemory, validateSession]);
+  }, [role, scope, storageKey, anchorMemory, validateSession, viewerId, historyAttempt]);
 
   // 恢复时优先显示活动搜索，新回复则定位到该轮问答。
   useEffect(() => {
@@ -159,7 +166,7 @@ function AgentChat({ role, onExpired, onConfirmDraft, scope, storageKey, anchorM
       // 翻页也可能取回私密资料，沿用首屏的会话检查。
       if (validateSession && !(await validateSession())) return;
       if (!isCurrent()) return;
-      const page = await listAgentHistory(role, next);
+      const page = await listAgentHistory(role, next, undefined, viewerId);
       if (!isCurrent()) return;
       scrollTarget.current = undefined;
       setTurns((current) => [...current, ...page.items]);
@@ -173,7 +180,7 @@ function AgentChat({ role, onExpired, onConfirmDraft, scope, storageKey, anchorM
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const prompt = input.trim();
-    if (loading || busy || !prompt) return;
+    if (historyState !== "ready" || busy || !prompt) return;
     setBusy(true);
     setDraft(undefined);
     setError("");
@@ -185,13 +192,14 @@ function AgentChat({ role, onExpired, onConfirmDraft, scope, storageKey, anchorM
       if (!isCurrent()) return;
       // 直到成功回复前保持旧批次可见；只有新批次或明确失效才改变引用。
       const anchor = search?.turn_id;
-      const result = await chatWithAgent(role, prompt, anchor);
+      const result = await chatWithAgent(role, prompt, anchor, viewerId);
       if (!isCurrent()) return;
       if (result.search_notice || result.search) {
-        const nextAnchor = result.search?.turn_id;
         setSearch(result.search);
-        anchorMemory.current = { scope, anchor: nextAnchor };
-        writeAgentSearchAnchor(storageKey, nextAnchor);
+        if (result.search) {
+          anchorMemory.current = { scope, anchor: result.search.turn_id };
+          writeAgentSearchAnchor(storageKey, result.search.turn_id);
+        }
         if (result.search_notice && anchor) setInvalidAnchors((current) => [...current, anchor]);
       }
       scrollTarget.current = "turn";
@@ -225,7 +233,7 @@ function AgentChat({ role, onExpired, onConfirmDraft, scope, storageKey, anchorM
     {role === "admin" && <p className="mh-agent-disclosure">从后台打开私密影片时，请先在公开站登录普通账号。</p>}
     <div className="mh-agent-history" ref={scroll} role="log" aria-label="对话">
       {next && <Button type="button" disabled={busy} onClick={() => { void loadOlder(); }}>更早的对话</Button>}
-      {!loading && turns.length === 0 && !search && <p>可以问我「片库里有哪些影片？」</p>}
+      {historyState === "ready" && turns.length === 0 && !search && <p>可以问我「片库里有哪些影片？」</p>}
       {turns.slice().reverse().map((turn) => <article key={turn.id} className="mh-agent-turn" ref={turn === turns[0] ? latestTurn : undefined}>
         <p className="mh-agent-question"><strong>你</strong><span>{turn.prompt}</span></p>
         <p><strong>影片助手</strong><span>{turn.reply}</span></p>
@@ -241,12 +249,20 @@ function AgentChat({ role, onExpired, onConfirmDraft, scope, storageKey, anchorM
     </section>}
     {notice && <p role="status">{notice}</p>}
     {searchNotice && <p role="status">{searchNotice}</p>}
-    {(busy || loading) && <p role="status">{loading ? "正在载入对话…" : "正在处理…"}</p>}
+    {(busy || historyState === "loading") && <p role="status">{historyState === "loading" ? "正在载入对话…" : "正在处理…"}</p>}
+    {historyState === "error" && <div className="mh-agent-action">
+      <p role="alert">未能加载对话，请重试。</p>
+      <Button type="button" onClick={() => {
+        // 保留标签页引用，重新验证同一个查询后才恢复发送。
+        setHistoryState("loading");
+        setHistoryAttempt((attempt) => attempt + 1);
+      }}>重试加载对话</Button>
+    </div>}
     {error && <p role="alert">{error}</p>}
     <form className="mh-agent-form" onSubmit={(event) => { void send(event); }}>
-      <Field label="消息"><textarea rows={2} maxLength={2000} value={input} disabled={busy || loading}
+      <Field label="消息"><textarea rows={2} maxLength={2000} value={input} disabled={busy || historyState !== "ready"}
         onChange={(event) => setInput(event.target.value)} /></Field>
-      <Button variant="primary" type="submit" disabled={busy || loading || !input.trim()}>发送</Button>
+      <Button variant="primary" type="submit" disabled={busy || historyState !== "ready" || !input.trim()}>发送</Button>
     </form>
   </>;
 }

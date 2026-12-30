@@ -133,6 +133,22 @@ export function App() {
     validation.current = request;
     return request;
   }, [acceptSession, expire]);
+  // 助手历史可能含私密结果，校验服务暂不可用时暂停请求，等用户明确重试。
+  const validateAssistantSession = useCallback(async () => {
+    if (viewerRef.current.status !== "authenticated") return false;
+    const startedAt = identity.current;
+    try {
+      await getViewerSession((session) => acceptSession(session, startedAt));
+      return startedAt === identity.current;
+    } catch (cause) {
+      if (startedAt !== identity.current) return false;
+      if (cause instanceof ApiError && cause.status === 401) {
+        expire();
+        return false;
+      }
+      throw cause;
+    }
+  }, [acceptSession, expire]);
   useEffect(() => {
     let ignore = false;
     const startedAt = identity.current;
@@ -237,7 +253,7 @@ export function App() {
   return (
     <ViewerContext.Provider value={{ revision, authenticated, viewerId: viewer.viewerId, discoveryPending: viewer.status === "loading", validate, expire, recordScope, syncProgress, progressReady }}>
     <AgentLauncher enabled={authenticated} accountId={viewer.viewerId} sessionKey={historyGeneration} isSessionCurrent={historyIsCurrent}
-      role="viewer" onExpired={expire} validateSession={validate} onFollowLink={followLink} renderTrigger={renderSite} />
+      role="viewer" onExpired={expire} validateSession={validateAssistantSession} onFollowLink={followLink} renderTrigger={renderSite} />
     {dialog === "login" && <ViewerLoginDialog onClose={() => setDialog(undefined)} onLogin={(session) => acceptSession(session, loginGeneration)} />}
     {dialog === "password" && <ViewerPasswordDialog isCurrent={() => loginGeneration === identity.current} onClose={() => setDialog(undefined)} onChanged={() => becomeAnonymous("密码已修改，请重新登录")} />}
     {mergePrompt && viewer.status === "authenticated" && viewer.viewerId && <ProgressMergeDialog viewerId={viewer.viewerId} isCurrent={() => loginGeneration === identity.current} onClose={() => setMergePrompt(false)} />}
