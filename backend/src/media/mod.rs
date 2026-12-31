@@ -17,6 +17,8 @@ use axum::{
 };
 use std::{fmt, io};
 
+pub(crate) use authorization::{join_media_asset_ownership, owned_slot_condition};
+
 pub use storage::{
     ChunkSource, LocalMediaStorage, StorageCapacity, StorageCapacityReader, StorageEvent,
     StorageHooks, StoredFile,

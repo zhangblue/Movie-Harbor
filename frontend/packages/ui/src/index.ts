@@ -6,5 +6,6 @@ export * from "./PosterFrame";
 export * from "./Toast";
 export { paginationItems } from "./pagination";
 export type { PaginationItem } from "./pagination";
+export { clearAgentSearchAnchor } from "./agentSearchAnchor";
 export { AgentLauncher } from "./AgentLauncher";
 export { seasonDisplayName } from "./seasonDisplayName";

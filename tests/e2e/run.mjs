@@ -3,10 +3,15 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { buildBindCleanupPlan, buildE2EEnvironment, cleanupE2ERun, createE2ERun } from "./run-safety.mjs";
+import { buildBindCleanupPlan, buildE2EComposeSettings, cleanupE2ERun, createE2ERun } from "./run-safety.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const generated = resolve(import.meta.dirname, ".generated");
+// 在分配运行目录前拒绝无效端口，避免留下无法运行的隔离目录。
+const port = process.env.E2E_PORT ?? "18080";
+if (!/^[0-9]{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+  throw new Error("invalid E2E port");
+}
 const runId = randomUUID().replaceAll("-", "");
 // 每次运行都使用独立项目和目录，避免 Compose 与现有数据或并行测试互相影响。
 const isolatedRun = createE2ERun({
@@ -17,7 +22,6 @@ const isolatedRun = createE2ERun({
   projectPrefix: process.env.E2E_COMPOSE_PROJECT ?? "mh-task15-e2e",
 });
 const project = isolatedRun.project;
-const port = process.env.E2E_PORT ?? "18080";
 const initialPassword = "task15-initial-password";
 const changedPassword = "task15-changed-password";
 const envFile = resolve(isolatedRun.runDir, "e2e.env");
@@ -28,7 +32,10 @@ const mcpGenerated = resolve(isolatedRun.runDir, "mcp-generated");
 const mcpKey = `mhmcp_${randomBytes(32).toString("hex")}`;
 const mcpDigest = createHash("sha256").update(mcpKey).digest("hex");
 const compose = ["compose", "-p", project, "--env-file", envFile, "-f", "docker-compose.yml"];
-const runEnvironment = buildE2EEnvironment(process.env, isolatedRun);
+// 让 .env 与 Compose 进程的插值一致，包括空模型密钥和独立端口。
+const { variables: composeValues, environment: runEnvironment } = buildE2EComposeSettings(
+  process.env, isolatedRun, { port, initialPassword, mcpDigest },
+);
 // 所有子进程继承隔离目录，命令失败时立即中止当前测试阶段。
 const run = (command, args, options = {}) => execFileSync(command, args, {
   cwd: root,
@@ -53,6 +60,7 @@ const testEnv = {
   ...runEnvironment,
   E2E_BASE_URL: `http://127.0.0.1:${port}`,
   E2E_RUN_DIR: isolatedRun.runDir,
+  E2E_RUN_OWNERSHIP: JSON.stringify(isolatedRun),
   E2E_ADMIN_NAME: "task15-admin",
   E2E_ADMIN_PASSWORD: initialPassword,
   E2E_CHANGED_PASSWORD: changedPassword,
@@ -72,23 +80,8 @@ try {
     "MOVIE_HARBOR_MCP_REQUEST_TIMEOUT_MS=1800000",
     "",
   ].join("\n"), { mode: 0o600 });
-  writeFileSync(envFile, [
-    `APP_PORT=${port}`,
-    `MEDIA_HOST_DIR=${isolatedRun.mediaDir}`,
-    `DATABASE_HOST_DIR=${isolatedRun.databaseDir}`,
-    "POSTGRES_DB=movie_harbor",
-    "POSTGRES_USER=movie_harbor",
-    "POSTGRES_PASSWORD=task15-P@ss:/?%word",
-    "ADMIN_NAME=task15-admin",
-    `ADMIN_INITIAL_PASSWORD=${initialPassword}`,
-    `PUBLIC_ORIGIN=http://127.0.0.1:${port}`,
-    "COOKIE_SECURE=false",
-    "TRUST_PROXY_SECRET=task15-e2e-proxy-secret-at-least-32-bytes",
-    "MAX_UPLOAD_BYTES=10485760",
-    "VIDEO_MIME_ALLOWLIST=video/mp4,video/webm",
-    `MCP_API_KEY_SHA256=${mcpDigest}`,
-    "",
-  ].join("\n"), { mode: 0o600 });
+  writeFileSync(envFile, Object.entries(composeValues)
+    .map(([key, value]) => `${key}=${value}\n`).join(""), { mode: 0o600 });
 
   writeFileSync(resolve(isolatedRun.runDir, "mcp-poster.png"), Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",

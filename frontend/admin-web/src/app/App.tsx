@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, clearCsrfToken, getSession, logout } from "@movie-harbor/api-client";
-import { Button, Field } from "@movie-harbor/ui";
+import { Button, clearAgentSearchAnchor, Field } from "@movie-harbor/ui";
 import { LoginPage } from "../auth/LoginPage";
 import { AccountMenu } from "../auth/AccountMenu";
 import { ChangePasswordDialog } from "../auth/ChangePasswordDialog";
@@ -33,9 +33,23 @@ export function App() {
   const [creating, setCreating] = useState(false);
   const [contentList, setContentList] = useState(initialContentListState);
   const mounted = useMounted();
+  const assistantSession = useRef<{ name?: string; generation: number }>({ generation: 0 });
+
+  // 认证成功后记录管理员身份；恢复到不同账号时撤销旧助手引用。
+  const acceptAdmin = useCallback((name: string) => {
+    const previous = assistantSession.current;
+    if (previous.name !== name) {
+      clearAgentSearchAnchor("admin", previous.name);
+      assistantSession.current = { name, generation: previous.generation + 1 };
+    }
+    setAuth({ state: "authenticated", name });
+  }, []);
 
   // 会话失效或退出成功时清除令牌与后台导航状态，再回到登录页并显示相应提示。
   const expire = useCallback((message = "会话已失效，请重新登录。") => {
+    const previous = assistantSession.current;
+    clearAgentSearchAnchor("admin", previous.name);
+    assistantSession.current = { generation: previous.generation + 1 };
     clearCsrfToken();
     setAuth({ state: "anonymous" });
     setPasswordOpen(false);
@@ -57,7 +71,7 @@ export function App() {
       if (ignore) return;
       try {
         const session = await getSession();
-        if (!ignore) setAuth({ state: "authenticated", name: session.name });
+        if (!ignore) acceptAdmin(session.name);
       } catch (cause) {
         if (ignore) return;
         if (cause instanceof ApiError && cause.status === 401) expire("");
@@ -66,7 +80,7 @@ export function App() {
     });
     // 卸载或重试时丢弃旧响应，防止过期请求覆盖当前认证状态。
     return () => { ignore = true; };
-  }, [attempt, expire]);
+  }, [attempt, acceptAdmin, expire]);
 
   // 撤销管理员会话并处理恢复，在点击退出登录时调用。
   async function signOut() {
@@ -82,9 +96,12 @@ export function App() {
       else {
         // 退出即使网络失败也会清除本地令牌，重新读取会话可恢复令牌并判断退出是否已生效。
         try {
-          await getSession();
-          // 会话仍有效时保留后台并提示用户明确重试，不自动重复退出。
-          if (mounted.current) setError("退出登录失败，请重试。");
+          const session = await getSession();
+          // 会话仍有效时保留后台并提示用户重试；如果恢复到其他账号则切换助手身份。
+          if (mounted.current) {
+            acceptAdmin(session.name);
+            setError("退出登录失败，请重试。");
+          }
         } catch (sessionError) {
           if (mounted.current) {
             // 会话已撤销则按成功退出处理；无法确认时进入会话重试页。
@@ -98,12 +115,16 @@ export function App() {
 
   if (auth.state === "loading") return <main className="session-state"><p role="status">正在确认管理员会话…</p></main>;
   if (auth.state === "error") return <main className="session-state"><p role="alert">无法确认管理员会话，请检查网络后重试。</p><Button onClick={() => setAttempt(attempt + 1)}>重试</Button></main>;
-  if (auth.state === "anonymous") return <LoginPage notice={notice} onLogin={(name) => { /* 登录成功后清除旧错误并进入已认证后台。 */ setError(""); setAuth({ state: "authenticated", name }); }} />;
+  if (auth.state === "anonymous") return <LoginPage notice={notice} onLogin={(name) => { /* 登录成功后清除旧错误并进入已认证后台。 */ setError(""); acceptAdmin(name); }} />;
+  const generation = assistantSession.current.generation;
+  // 助手在历史、搜索与草稿确认返回时校验原管理会话仍然有效。
+  const isAssistantSessionCurrent = () => mounted.current && assistantSession.current.generation === generation;
   return <>
     <div className="admin-shell" inert={passwordOpen || busy}>
       <header className="admin-header"><a href="/" className="brand"><span className="brand-mark" aria-hidden="true">M</span>Movie Harbor<span className="admin-label">管理后台</span></a>
         <div className="admin-header-actions">
-          <AgentPage onExpired={onExpired} onCreated={() => {
+          <AgentPage accountName={auth.name} sessionKey={generation} isSessionCurrent={isAssistantSessionCurrent}
+            onExpired={onExpired} onCreated={() => {
             // 草稿创建成功后使内容管理列表重新读取。
             setContentList((value) => ({ ...value, revision: value.revision + 1 }));
           }} />

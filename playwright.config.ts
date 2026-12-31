@@ -20,7 +20,9 @@ export default defineConfig({
     { name: "import", testMatch: /import\.spec\.ts/, dependencies: ["export"] },
     { name: "playback", testMatch: /playback\.spec\.ts/, dependencies: ["import"] },
     { name: "pagination", testMatch: /pagination\.spec\.ts/, dependencies: ["playback"] },
-    { name: "admin", testMatch: /admin(?:-media-capacity)?\.spec\.ts/, dependencies: ["pagination", "mcp"] },
+    // 助手夹具使用初始管理员凭据，必须在后台改密用例前运行。
+    { name: "site-agent-search", testMatch: /site-agent-search\.spec\.ts/, dependencies: ["pagination"] },
+    { name: "admin", testMatch: /admin(?:-media-capacity)?\.spec\.ts/, dependencies: ["site-agent-search", "mcp"] },
     { name: "persistence", testMatch: /persistence\.spec\.ts/ },
   ],
 });

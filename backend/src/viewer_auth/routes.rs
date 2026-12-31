@@ -19,6 +19,7 @@ use sea_orm::{
 };
 use std::net::SocketAddr;
 use tokio::time::Instant;
+use uuid::Uuid;
 
 // 固定、有效且与默认 Argon2id 参数等成本的摘要。未知账号也必须执行密码计算。
 const UNKNOWN_USER_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$bW92aWUtaGFyYm9yLWR1bW15$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -42,14 +43,47 @@ pub fn router(state: AuthState) -> Router {
 // 要求普通用户会话并校验写请求，供受保护路由中间件调用。
 pub async fn require_session(
     State(state): State<AuthState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, AuthError> {
+    protect_session(state, request, next, None).await
+}
+
+// 影片助手要求已登录会话与页面声明的普通用户身份相符。
+pub(crate) async fn require_agent_session(
+    State(state): State<AuthState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, AuthError> {
+    protect_session(state, request, next, Some("x-mh-agent-viewer-id")).await
+}
+
+// 对需要页面身份绑定的路由，在已确认 Cookie 身份后校验可选声明，再检查写入权限。
+async fn protect_session(
+    state: AuthState,
     mut request: Request,
     next: Next,
+    viewer_id_header: Option<&'static str>,
 ) -> Result<Response, AuthError> {
     if !state.origin_policy.host_allowed(request.headers()) {
         return Err(AuthError(StatusCode::FORBIDDEN));
     }
     // 进入业务处理器前确认会话有效；失败时直接拒绝，写请求还需同源与 CSRF 校验。
     let current = session::authenticate(&state.db, request.headers()).await?;
+    // 缺省时兼容旧客户端。声明无效或与 Cookie 身份不同都结束请求，避免误用新账号。
+    if let Some(header) = viewer_id_header {
+        let supplied = request.headers().get_all(header);
+        let mut values = supplied.iter();
+        if let Some(value) = values.next() {
+            let claimed = value
+                .to_str()
+                .ok()
+                .and_then(|value| Uuid::parse_str(value).ok());
+            if claimed != Some(current.viewer.id) || values.next().is_some() {
+                return Err(AuthError(StatusCode::UNAUTHORIZED));
+            }
+        }
+    }
     if !matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS

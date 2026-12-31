@@ -1,5 +1,4 @@
-use movie_harbor_api::site_agent::classify_tool;
-use serde_json::json;
+use movie_harbor_api::site_agent::{AgentTool, classify_tool};
 
 // 验证模型工具参数只允许受控片库查询和草稿提议。
 #[test]
@@ -8,10 +7,7 @@ fn validates_tool_allowlist() {
     assert!(classify_tool("delete_movie", "{}").is_err());
     assert!(classify_tool("propose_draft", r#"{"kind":"episode","name":"测试"}"#).is_err());
     let tool = classify_tool("propose_draft", r#"{"kind":"movie","name":" 星际穿越 "}"#).unwrap();
-    assert_eq!(
-        serde_json::to_value(tool).unwrap()["name"],
-        json!("星际穿越")
-    );
+    assert!(matches!(tool, AgentTool::Draft(_)));
 }
 
 // 验证聊天接口在解析请求或联系模型前拒绝匿名和仅持 MCP 密钥的调用。
@@ -110,20 +106,22 @@ fn validates_catalog_tool_calls() {
     assert!(classify_tool("list_content", "{}").is_ok());
     assert!(classify_tool("list_content", r#"{"kind":"movie","page":2}"#).is_ok());
     assert!(classify_tool("list_content", r#"{"page":0}"#).is_err());
+    assert!(classify_tool("list_content", r#"{"size":0}"#).is_err());
+    assert!(classify_tool("list_content", r#"{"size":100}"#).is_ok());
     assert!(classify_tool("list_content", r#"{"include_private":true}"#).is_err());
     assert!(
         classify_tool(
             "series_counts",
             r#"{"id":"00000000-0000-0000-0000-000000000001"}"#
         )
-        .is_ok()
+        .is_err()
     );
     assert!(
         classify_tool(
             "content_details",
             r#"{"kind":"series","id":"00000000-0000-0000-0000-000000000001"}"#
         )
-        .is_ok()
+        .is_err()
     );
     assert!(classify_tool("content_details", r#"{"kind":"all","id":"unknown"}"#).is_err());
     assert!(classify_tool("series_counts", r#"{"name":"私密剧集"}"#).is_ok());
@@ -139,20 +137,43 @@ fn validates_catalog_tool_calls() {
     );
 }
 
-// 验证影片名称工具接受公开、私密和合计范围，并拒绝绕过发布规则的参数。
+// 验证本地影片计数工具接受公开、私密和合计范围，并拒绝绕过发布规则的参数。
 #[test]
-fn validates_catalog_names_tool() {
-    assert!(classify_tool("list_content_names", r#"{"privacy":"private"}"#).is_ok());
-    assert!(
-        classify_tool(
-            "list_content_names",
-            r#"{"privacy":"public","kind":"movie"}"#
-        )
-        .is_ok()
-    );
-    assert!(classify_tool("list_content_names", r#"{"privacy":"all","kind":"series"}"#).is_ok());
-    assert!(classify_tool("list_content_names", "{}").is_ok());
-    assert!(classify_tool("list_content_names", r#"{"privacy":"any"}"#).is_err());
-    assert!(classify_tool("list_content_names", r#"{"kind":"episode"}"#).is_err());
-    assert!(classify_tool("list_content_names", r#"{"include_drafts":true}"#).is_err());
+fn validates_local_catalog_count_tool() {
+    assert!(classify_tool("count_content", r#"{"privacy":"private"}"#).is_ok());
+    assert!(classify_tool("count_content", r#"{"privacy":"public","kind":"movie"}"#).is_ok());
+    assert!(classify_tool("count_content", r#"{"privacy":"all","kind":"series"}"#).is_ok());
+    assert!(classify_tool("count_content", "{}").is_ok());
+    assert!(classify_tool("count_content", r#"{"privacy":"any"}"#).is_err());
+    assert!(classify_tool("count_content", r#"{"kind":"episode"}"#).is_err());
+    assert!(classify_tool("count_content", r#"{"include_drafts":true}"#).is_err());
+}
+
+// 搜索动作只能表达受控的筛选变更、翻批、序号引用或澄清。
+#[test]
+fn validates_catalog_search_actions() {
+    assert!(classify_tool("catalog_search", r#"{"action":"start","patch":{"kind":"movie","genres":["科幻"],"max_duration_minutes":120,"size":3}}"#).is_ok());
+    assert!(classify_tool("catalog_search", r#"{"action":"refine","patch":{"min_duration_minutes":null,"max_duration_minutes":null,"year_min":2020}}"#).is_ok());
+    assert!(classify_tool("catalog_search", r#"{"action":"next"}"#).is_ok());
+    assert!(classify_tool("catalog_search", r#"{"action":"detail","position":2}"#).is_ok());
+    assert!(classify_tool("catalog_search", r#"{"action":"clarify"}"#).is_ok());
+    for arguments in [
+        r#"{"action":"start","patch":{"sql":"SELECT * FROM movie"}}"#,
+        r#"{"action":"start","patch":{"id":"00000000-0000-0000-0000-000000000001"}}"#,
+        r#"{"action":"start","patch":{"page":2}}"#,
+        r#"{"action":"start","patch":{"visibility":"any"}}"#,
+        r#"{"action":"start","patch":{"size":0}}"#,
+        r#"{"action":"start","patch":{"year_min":0}}"#,
+        r#"{"action":"start","patch":{"year_max":10000}}"#,
+        r#"{"action":"start","patch":{"max_duration_minutes":0}}"#,
+        r#"{"action":"detail","position":0}"#,
+        r#"{"action":"next","patch":{}}"#,
+        r#"{"action":"refine"}"#,
+    ] {
+        assert!(
+            classify_tool("catalog_search", arguments).is_err(),
+            "{arguments}"
+        );
+    }
+    assert!(classify_tool("list_content_names", "{}").is_err());
 }

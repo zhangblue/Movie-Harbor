@@ -1,4 +1,4 @@
-import { AgentLauncher } from "@movie-harbor/ui";
+import { AgentLauncher, clearAgentSearchAnchor } from "@movie-harbor/ui";
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { BrowsePage } from "../catalog/BrowsePage";
 import { MovieDetails } from "../details/MovieDetails";
@@ -76,6 +76,8 @@ export function App() {
   const transitionViewer = useCallback((next: ViewerState, notice = "") => {
     const wasAuthenticated = viewerRef.current.status === "authenticated";
     const closePrivateContent = wasAuthenticated && privateContent.current;
+    // 立即清理旧身份的标签页引用，迟到的助手响应也会因代次改变而失效。
+    clearAgentSearchAnchor("viewer", viewerRef.current.viewerId);
     identity.current += 1;
     validation.current = undefined;
     clearCsrfToken();
@@ -131,6 +133,22 @@ export function App() {
     validation.current = request;
     return request;
   }, [acceptSession, expire]);
+  // 助手历史可能含私密结果，校验服务暂不可用时暂停请求，等用户明确重试。
+  const validateAssistantSession = useCallback(async () => {
+    if (viewerRef.current.status !== "authenticated") return false;
+    const startedAt = identity.current;
+    try {
+      await getViewerSession((session) => acceptSession(session, startedAt));
+      return startedAt === identity.current;
+    } catch (cause) {
+      if (startedAt !== identity.current) return false;
+      if (cause instanceof ApiError && cause.status === 401) {
+        expire();
+        return false;
+      }
+      throw cause;
+    }
+  }, [acceptSession, expire]);
   useEffect(() => {
     let ignore = false;
     const startedAt = identity.current;
@@ -166,7 +184,7 @@ export function App() {
   }, [validate]);
   const authenticated = viewer.status === "authenticated";
   const historyGeneration = identity.current;
-  // 历史的异步读取和续播只允许作用于发起请求时的会话。
+  // 历史、续播和助手请求只允许作用于发起请求时的会话。
   const historyIsCurrent = useCallback(() => historyGeneration === identity.current, [historyGeneration]);
   // 将助手入口放到当前页头，浮窗由路由外的同一个组件管理。
   const renderAccount = (assistant?: ReactNode) => <div className="viewer-account" aria-label="用户账号">
@@ -234,7 +252,8 @@ export function App() {
   const loginGeneration = identity.current;
   return (
     <ViewerContext.Provider value={{ revision, authenticated, viewerId: viewer.viewerId, discoveryPending: viewer.status === "loading", validate, expire, recordScope, syncProgress, progressReady }}>
-    <AgentLauncher enabled={authenticated} sessionKey={identity.current} role="viewer" onExpired={expire} renderTrigger={renderSite} />
+    <AgentLauncher enabled={authenticated} accountId={viewer.viewerId} sessionKey={historyGeneration} isSessionCurrent={historyIsCurrent}
+      role="viewer" onExpired={expire} validateSession={validateAssistantSession} onFollowLink={followLink} renderTrigger={renderSite} />
     {dialog === "login" && <ViewerLoginDialog onClose={() => setDialog(undefined)} onLogin={(session) => acceptSession(session, loginGeneration)} />}
     {dialog === "password" && <ViewerPasswordDialog isCurrent={() => loginGeneration === identity.current} onClose={() => setDialog(undefined)} onChanged={() => becomeAnonymous("密码已修改，请重新登录")} />}
     {mergePrompt && viewer.status === "authenticated" && viewer.viewerId && <ProgressMergeDialog viewerId={viewer.viewerId} isCurrent={() => loginGeneration === identity.current} onClose={() => setMergePrompt(false)} />}

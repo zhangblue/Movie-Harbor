@@ -33,19 +33,25 @@ struct OwnerAccess {
 
 /// 为所有归属分支构造相同的资产键、用途和槽位条件。
 fn asset_ownership(key: &str, purpose: &str) -> SelectStatement {
-    Query::select()
+    let mut query = Query::select();
+    query
         .from(media_asset::Entity)
         .column((media_asset::Entity, media_asset::Column::OriginalName))
-        .join(
-            JoinType::InnerJoin,
-            MediaAssetOwnership::Table,
-            Expr::col((MediaAssetOwnership::Table, MediaAssetOwnership::AssetId))
-                .equals((media_asset::Entity, media_asset::Column::Id)),
-        )
         .and_where(Expr::col((media_asset::Entity, media_asset::Column::StorageKey)).eq(key))
         .and_where(Expr::col((media_asset::Entity, media_asset::Column::Purpose)).eq(purpose))
-        .and_where(Expr::col((MediaAssetOwnership::Table, MediaAssetOwnership::Slot)).eq(purpose))
-        .to_owned()
+        .and_where(Expr::col((MediaAssetOwnership::Table, MediaAssetOwnership::Slot)).eq(purpose));
+    join_media_asset_ownership(&mut query);
+    query
+}
+
+/// 在媒体授权或目录播放资格查询中连接资产的实际归属登记，缺失记录的资产无法匹配。
+pub(crate) fn join_media_asset_ownership(query: &mut SelectStatement) {
+    query.join(
+        JoinType::InnerJoin,
+        MediaAssetOwnership::Table,
+        Expr::col((MediaAssetOwnership::Table, MediaAssetOwnership::AssetId))
+            .equals((media_asset::Entity, media_asset::Column::Id)),
+    );
 }
 
 /// 将索引的归属类型与实际内容主键绑定，供各媒体分支验证。
@@ -60,6 +66,16 @@ fn slot_condition(slot: &str, asset: impl sea_orm::sea_query::IntoColumnRef) -> 
     Condition::all()
         .add(Expr::col((MediaAssetOwnership::Table, MediaAssetOwnership::Slot)).eq(slot))
         .add(Expr::col(asset).equals((media_asset::Entity, media_asset::Column::Id)))
+}
+
+/// 在已知槽位时同时绑定归属类型、主键和实际媒体引用，供媒体授权和助手目录复用。
+pub(crate) fn owned_slot_condition(
+    kind: &str,
+    id: impl sea_orm::sea_query::IntoColumnRef,
+    slot: &str,
+    asset: impl sea_orm::sea_query::IntoColumnRef,
+) -> Condition {
+    owner_condition(kind, id).add(slot_condition(slot, asset))
 }
 
 /// 为授权查询构造有效发布状态条件，供电影、剧集和单集复用。
@@ -115,10 +131,12 @@ fn owner_query(key: &str, purpose: &str) -> SelectStatement {
         .join(
             JoinType::InnerJoin,
             series::Entity,
-            owner_condition("series", (series::Entity, series::Column::Id)).add(slot_condition(
+            owned_slot_condition(
+                "series",
+                (series::Entity, series::Column::Id),
                 "poster",
                 (series::Entity, series::Column::PosterAssetId),
-            )),
+            ),
         );
 
     let mut episode_owner = asset_ownership(key, purpose);

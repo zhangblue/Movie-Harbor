@@ -141,6 +141,46 @@ export function buildE2EEnvironment(inherited, run) {
   };
 }
 
+// 为 .env 文件和 Compose 进程生成同一份值，覆盖宿主导出的插值变量。
+export function buildE2EComposeSettings(inherited, run, { port, initialPassword, mcpDigest }) {
+  const environment = buildE2EEnvironment(inherited, run);
+  const variables = {
+    APP_PORT: port,
+    MEDIA_HOST_DIR: run.mediaDir,
+    DATABASE_HOST_DIR: run.databaseDir,
+    POSTGRES_DB: "movie_harbor",
+    POSTGRES_USER: "movie_harbor",
+    POSTGRES_PASSWORD: "task15-P@ss:/?%word",
+    ADMIN_NAME: "task15-admin",
+    ADMIN_INITIAL_PASSWORD: initialPassword,
+    PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
+    COOKIE_SECURE: "false",
+    ALLOW_INSECURE_LAN_HTTP: "false",
+    TRUST_PROXY_SECRET: "task15-e2e-proxy-secret-at-least-32-bytes",
+    MAX_UPLOAD_BYTES: "10485760",
+    VIDEO_MIME_ALLOWLIST: "video/mp4,video/webm",
+    MCP_API_KEY_SHA256: mcpDigest,
+    DEEPSEEK_API_KEY: "",
+  };
+  return { variables, environment: { ...environment, ...variables } };
+}
+
+// 夹具写入前复核运行目录所有权、Compose 服务身份和唯一数据库挂载。
+export function verifyE2EPostgresFixtureTarget(run, environment, target) {
+  verifyOwnedRun(run);
+  const dataMounts = target?.mounts?.filter(mount => mount.Destination === "/var/lib/postgresql/data");
+  const [mount] = dataMounts ?? [];
+  if (!projectPattern.test(run.project) || !run.project.endsWith(`-${run.runId}`)
+    || environment.E2E_RUN_DIR !== run.runDir || environment.E2E_COMPOSE_PROJECT !== run.project
+    || environment.DATABASE_HOST_DIR !== run.databaseDir || !/^[a-f0-9]{64}$/.test(target?.id)
+    || target.labels?.["com.docker.compose.project"] !== run.project
+    || target.labels?.["com.docker.compose.service"] !== "postgres"
+    || dataMounts?.length !== 1 || mount.Type !== "bind" || mount.Source !== run.databaseDir || mount.RW !== true) {
+    throw new Error("refusing PostgreSQL fixture outside the current E2E run");
+  }
+  return target.id;
+}
+
 // 校验目录归属后生成隔离容器清理计划，处理容器拥有的文件并恢复目录权限。
 export function buildBindCleanupPlan(run, { uid, gid }) {
   verifyOwnedRun(run);

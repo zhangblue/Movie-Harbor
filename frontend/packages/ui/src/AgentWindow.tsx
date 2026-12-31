@@ -1,10 +1,14 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 // 使用浏览器视口内的坐标保存浮窗位置和拖动起点。
 interface Point { x: number; y: number }
 // 提供浮窗内容和关闭回调，供助手入口打开时传入。
-interface AgentWindowProps { children: ReactNode; onClose: () => void }
+interface AgentWindowProps {
+  children: ReactNode;
+  onClose: () => void;
+  onFollowLink?: (event: MouseEvent<HTMLElement>) => void;
+}
 
 // 将浮窗限制在可见区域，拖动或窗口尺寸变化时调用。
 function clampPosition(element: HTMLElement, position: Point): Point {
@@ -16,7 +20,7 @@ function clampPosition(element: HTMLElement, position: Point): Point {
 }
 
 // 在独立的非模态浮窗中显示聊天，背景保持可点击和键盘可达。
-export function AgentWindow({ children, onClose }: AgentWindowProps) {
+export function AgentWindow({ children, onClose, onFollowLink }: AgentWindowProps) {
   const [position, setPosition] = useState<Point>();
   const panel = useRef<HTMLElement>(null);
   const opener = useRef<HTMLElement>(null);
@@ -98,7 +102,7 @@ export function AgentWindow({ children, onClose }: AgentWindowProps) {
 
   return createPortal(
     <section ref={panel} className="mh-dialog mh-agent-panel" role="dialog" aria-labelledby={titleId} tabIndex={-1}
-      style={position ? { left: position.x, top: position.y, right: "auto" } : undefined} onKeyDown={dismiss}>
+      style={position ? { left: position.x, top: position.y, right: "auto" } : undefined} onKeyDown={dismiss} onClick={onFollowLink}>
       <header className="mh-agent-titlebar">
         <h2 id={titleId}>
           <button type="button" className="mh-agent-drag" aria-label="移动影片助手" title="拖动标题，或使用方向键移动"
