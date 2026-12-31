@@ -2,6 +2,7 @@ use crate::{
     content::Patch,
     entities::{episode, genre, media_asset, season, series},
     movies::dto::{GenreSummary, MediaSummary},
+    screen_info::{self, ScreenInfo, ScreenInfoPatch},
 };
 use sea_orm::DbErr;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,8 @@ pub struct CreateSeriesRequest {
     pub genre_ids: Option<Vec<String>>,
     #[serde(default)]
     pub staged_poster_token: Option<String>,
+    /// 新建电影或剧集时可同时录入展示资料。
+    pub screen_info: Option<ScreenInfo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +34,9 @@ pub struct PrivacyRequest {
 #[derive(Debug, Deserialize)]
 /// 剧集编辑请求，供草稿更新时解析字段补丁。
 pub struct UpdateSeriesRequest {
+    /// 省略时保留原资料，显式空值清空整组。
+    #[serde(default)]
+    pub screen_info: Patch<ScreenInfoPatch>,
     pub version: i64,
     #[serde(default)]
     pub name: Patch<String>,
@@ -197,6 +203,8 @@ pub struct SeriesResponse {
     pub is_private: bool,
     pub name: String,
     pub synopsis: String,
+    /// 随详情返回已保存的可选展示资料，空值可用于校验清空操作。
+    pub screen_info: Option<ScreenInfo>,
     pub year: Option<i32>,
     pub status: String,
     pub version: i64,
@@ -222,6 +230,7 @@ impl SeriesResponse {
             is_private: value.is_private,
             name: value.name,
             synopsis: value.synopsis,
+            screen_info: screen_info::decode(value.screen_info)?,
             year: value.year,
             status: value.status,
             version: value.version,

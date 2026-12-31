@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from movie_harbor.common import ToolError
 from movie_harbor.content import HANDLERS
+from movie_harbor.contracts import validate_input, validate_output
 
 
 MOVIE = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -148,3 +149,24 @@ class ContentTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             with self.assertRaises(ToolError):
                 await backend.call("get_system_overview")
+
+    async def test_supplied_screen_info_is_forwarded_and_checked(self):
+        """创建和更新都能传可选资料，服务端漏存时不能报告成功。"""
+        supplied = {"douban_rating": 8.9, "directors": ["甲导演"],
+                    "cast": [{"name": "丙演员", "character": "主角"}]}
+        backend = Backend(movie(duration_seconds=120, screen_info=supplied),
+                          series(screen_info={"douban_rating": 9.0}))
+        args = dict(name="Alien", synopsis="简介", year=1979, genre_ids=[EPISODE],
+                    staged_poster_token="token", confirmed=True)
+        create_args = validate_input("create_movie", {**args, "duration_minutes": 2, "screen_info": supplied})
+        await backend.call("create_movie", **create_args)
+        self.assertEqual(backend.calls[0][-1]["screen_info"], supplied)
+        await backend.call("update_series_metadata", series_id=SERIES, version=1,
+                           screen_info={"douban_rating": 9.0})
+        self.assertEqual(backend.calls[1][-1]["screen_info"], {"douban_rating": 9.0})
+        with self.assertRaises(ToolError):
+            await Backend(series()).call("create_series", **args, screen_info=supplied)
+        lookup = await Backend([movie(screen_info={**supplied, "internal": "excluded"})]).call(
+            "search_movies", name="Alien")
+        validate_output("search_movies", lookup)
+        self.assertEqual(lookup["matches"][0]["screen_info"], supplied)

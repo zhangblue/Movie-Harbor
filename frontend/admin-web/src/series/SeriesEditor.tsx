@@ -5,6 +5,7 @@ import { useMounted } from "../app/useMounted";
 import { recoverForbiddenWrite } from "../auth/recoverForbiddenWrite";
 import { classifyEditorWriteError, mergeGenreChoices } from "../content/editorSupport";
 import { PrivacySelector } from "../content/PrivacySelector";
+import { ScreenInfoFields, screenInfoForm, screenInfoRequest, type ScreenInfoForm } from "../content/ScreenInfoFields";
 import { PosterPicker } from "../movies/PosterPicker";
 import { subtitleUploadMessage } from "../movies/SubtitlePicker";
 import { SeasonCard } from "./SeasonCard";
@@ -31,6 +32,7 @@ function deletionAllowed(target: Pick<Deletion, "series" | "season" | "episode">
 export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}, onDeleteSuccess = () => {}, onDeleteFinalization = () => {}, initialDelete = false, resumeCreation = false }: { seriesId: string | null; onBack: () => void; onExpired: () => void; onCreated?: (id: string) => void; onDeleteSuccess?: () => void; onDeleteFinalization?: () => void; initialDelete?: boolean; resumeCreation?: boolean }) {
   const [series, setSeries] = useState<SeriesResponse | null>(null);
   const [fields, setFields] = useState<Fields>(empty);
+  const [screenDraft, setScreenDraft] = useState<ScreenInfoForm | null>(null);
   const [isPrivate, setIsPrivate] = useState(false);
   const [genres, setGenres] = useState<GenreResponse[]>([]);
   const [poster, setPoster] = useState<File | null>(null);
@@ -58,7 +60,7 @@ export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}
   function accept(value: SeriesResponse, resetFields = false) {
     current.current = value; setSeries(value);
     setExpandedSeasons((ids) => new Set([...ids].filter((id) => value.seasons.some((season) => season.id === id))));
-    if (resetFields) setFields(fieldsOf(value));
+    if (resetFields) { setFields(fieldsOf(value)); setScreenDraft(null); }
   }
   // 打开或刷新剧集时读取完整层级和题材；丢弃过期响应并按需恢复未完成创建。
   useEffect(() => {
@@ -132,12 +134,21 @@ export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}
     if (!mounted.current || !parent) return;
     accept({ ...parent, version: result.series_version, seasons: parent.seasons.map((s) => ({ ...s, episodes: s.episodes.map((e) => e.id === result.episode.id ? result.episode : e) })) });
   }
+  // 为非草稿剧集单独保存展示资料，保留季集结构和剧集状态。
+  async function savePublishedScreenInfo() {
+    const parent = current.current;
+    if (!parent || !screenDraft) return;
+    await run(async () => {
+      const updated = await updateSeries(parent.id, { version: parent.version, screen_info: screenInfoRequest(screenDraft) });
+      if (mounted.current) { accept(updated, true); setNotice("评分和演职人员已保存。"); }
+    });
+  }
   // 保存剧集字段和待替换海报，在保存或发布剧集前调用。
   async function saveBasic(): Promise<SeriesResponse | null> {
     const parent = current.current;
     if (!parent || !canAct(parent, "edit")) return null;
     // 先保存剧集字段，再用返回版本替换海报，确保后续发布引用最新状态。
-    let saved = await updateSeries(parent.id, { version: parent.version, name: fields.name, synopsis: fields.synopsis, year: fields.year === "" ? null : Number(fields.year), genre_ids: fields.genreIds });
+    let saved = await updateSeries(parent.id, { version: parent.version, name: fields.name, synopsis: fields.synopsis, year: fields.year === "" ? null : Number(fields.year), genre_ids: fields.genreIds, ...(screenDraft ? { screen_info: screenInfoRequest(screenDraft) } : {}) });
     if (!mounted.current) return null;
     accept(saved, true);
     if (poster) {
@@ -282,24 +293,29 @@ export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}
         event.preventDefault(); if (!fields.name.trim()) return;
         void run(async () => {
           // 先保留已创建剧集的身份，再创建首季；首季失败仍可返回继续创建。
-          const created = await createSeries(fields.name, isPrivate); if (!mounted.current) return;
+          const created = await createSeries(fields.name, isPrivate, screenDraft ? screenInfoRequest(screenDraft) : undefined); if (!mounted.current) return;
           accept(created, true); onCreated(created.id);
           const saved = await createSeason(created.id, 1, created.version); if (!mounted.current) return;
           const seasonIds = saved.seasons.map((season) => season.id);
           setNewSeasons(seasonIds); setExpandedSeasons(new Set(seasonIds)); accept(saved);
         });
-      }}><Field label="剧集名称" className="movie-field-medium"><input required disabled={locked} value={fields.name} onChange={(e) => setFields({ ...fields, name: e.target.value })} /></Field><PrivacySelector value={isPrivate} onChange={setIsPrivate} disabled={locked} series /><Button type="submit" disabled={locked} variant="primary">创建草稿</Button></form> : <>
+      }}><Field label="剧集名称" className="movie-field-medium"><input required disabled={locked} value={fields.name} onChange={(e) => setFields({ ...fields, name: e.target.value })} /></Field><PrivacySelector value={isPrivate} onChange={setIsPrivate} disabled={locked} series />
+        <ScreenInfoFields value={screenDraft ?? screenInfoForm()} disabled={locked} onChange={setScreenDraft} creditsOnly />
+        <Button type="submit" disabled={locked} variant="primary">创建草稿</Button></form> : <>
         <section className="series-section" aria-labelledby="series-basic-title"><h2 id="series-basic-title">基本信息</h2>
           <div className="movie-editor-card"><PosterPicker current={series.poster} file={poster} onSelect={setPoster} readOnly={readOnly} disabled={locked} />
             <form className="movie-form" onSubmit={(event) => {
               // 提交时先保存基本信息及海报，只有全部成功且权限仍允许时才按新版本发布整剧。
-              event.preventDefault(); if (!fields.name.trim()) return;
+              event.preventDefault();
+              if (readOnly) { void savePublishedScreenInfo(); return; }
+              if (!fields.name.trim()) return;
               const publish = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "publish";
               void run(async () => { const saved = await saveBasic(); if (!saved || !mounted.current) return; if (publish && canAct(saved, "publish")) { await transitionSeries(saved.id, "publish", saved.version); await refresh(undefined, true); } else setNotice("剧集草稿已保存。"); });
             }}>
               <Field label="剧集名称" className="movie-field-medium"><input required disabled={readOnly || locked} value={fields.name} onChange={(e) => setFields({ ...fields, name: e.target.value })} /></Field>
               <Field label="首播年份" className="movie-field-short"><input type="number" min="1" max="9999" disabled={readOnly || locked} value={fields.year} onChange={(e) => setFields({ ...fields, year: e.target.value })} /></Field>
               <Field label="简介" className="movie-field-wide"><textarea rows={4} disabled={readOnly || locked} value={fields.synopsis} onChange={(e) => setFields({ ...fields, synopsis: e.target.value })} /></Field>
+              <ScreenInfoFields value={screenDraft ?? screenInfoForm(series.screen_info)} disabled={locked} onChange={setScreenDraft} />
               <Field label="题材" className="movie-field-medium"><select multiple size={3} disabled={readOnly || locked} value={fields.genreIds} onChange={(e) => {
                 // 保留已绑定的停用题材，再合并新选择，避免表单编辑隐式丢失旧关联。
                 const retained = fields.genreIds.filter((id) => choices.some((g) => g.id === id && !g.enabled));
@@ -307,6 +323,7 @@ export function SeriesEditor({ seriesId, onBack, onExpired, onCreated = () => {}
               }}>{choices.filter((g) => g.enabled || fields.genreIds.includes(g.id)).map((g) => <option key={g.id} value={g.id} disabled={!g.enabled}>{g.name}{g.enabled ? "" : "（已停用）"}</option>)}</select></Field>
               <PrivacySelector value={series.is_private} onChange={setIsPrivate} disabled series />
               <div className="movie-form-actions">
+                {readOnly && <Button type="submit" disabled={locked || !screenDraft}>保存评分和演职人员</Button>}
                 {canAct(series, "edit") && <Button type="submit" disabled={locked}>保存剧集草稿</Button>}
                 {canAct(series, "publish") && series.status === "draft" && <Button type="submit" value="publish" disabled={locked} variant="primary">发布剧集</Button>}
                 {(["publish", "archive", "draft"] as const).filter((action) => canAct(series, action) && !(action === "publish" && series.status === "draft")).map((action) => <Button key={action} disabled={locked} onClick={() => { void run(async () => { /* 非草稿状态按钮仅转换生命周期，完成后刷新表单和层级版本。 */ await transitionSeries(series.id, action, series.version); await refresh(undefined, true); }); }}>{action === "archive" ? "归档剧集" : action === "draft" ? "剧集转为草稿" : "原样发布剧集"}</Button>)}

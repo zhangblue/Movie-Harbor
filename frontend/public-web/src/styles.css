@@ -267,3 +267,20 @@ h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.035em; o
 .art-video-player.mh-audio-open .art-bottom { opacity: 1; }
 .art-video-player.mh-audio-open .art-bottom :is(.art-controls, .art-progress) { transform: translateY(0); }
 .art-video-player .art-controls .art-controls-right .art-control-mh-audio { padding: 0; }
+
+/* 详情评分沿用正文颜色，名单较长时保持简介与播放入口之间的间距。 */
+.detail-rating { display: inline-block; margin-inline-start: .65rem; font-weight: 700; color: var(--mh-color-text); }
+.detail-rating a { text-underline-offset: .2em; }
+.detail-credits { margin: 1.2rem 0; overflow-wrap: anywhere; }
+.detail-credits h2 { margin: 0 0 .6rem; font-size: 1rem; }
+.detail-credits dt { color: var(--mh-color-text-muted); }
+.detail-credits dd { margin: 0; min-width: 0; }
+
+.detail-credits dl { margin: 0; }
+.detail-credit-group { margin-block: 14px; }
+.detail-credit-group dt { margin-bottom: 8px; }
+.detail-people { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.detail-person { font-size: 14px; }
+.detail-person small { margin-inline-start: .5rem; color: var(--mh-color-text-muted); }
+.detail-credit-action { margin-top: .25rem; }
+.detail-credit-action button { font-size: 12px; }

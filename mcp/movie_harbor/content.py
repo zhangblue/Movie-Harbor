@@ -40,7 +40,41 @@ def metadata(args, fields, creating=False):
     return body
 
 
-META_FIELDS = ("name", "year", "synopsis", "genre_ids")
+MAX_CREDITS_PER_ROLE = 20
+
+
+META_FIELDS = ("name", "year", "synopsis", "genre_ids", "screen_info")
+
+
+def confirm_screen_info(item, body):
+    """对已提交的展示字段逐项核对；服务端省略该字段时不报告写入成功。"""
+    if "screen_info" not in body:
+        return
+    require("screen_info" in item)
+    requested = body["screen_info"]
+    saved = item["screen_info"]
+    if requested is None:
+        require(saved is None)
+        return
+    saved = saved or {}
+    for key, value in requested.items():
+        if key in ("douban_url", "credits_source_url"):
+            require(saved.get(key) == ((value or "").strip() or None))
+        elif key == "credit_photos":
+            people = set(saved.get("directors", []) + saved.get("writers", []))
+            people.update(member["name"] for member in saved.get("cast", []))
+            expected = {name.strip(): url.strip() for name, url in (value or {}).items()
+                        if name.strip() in people and url.strip()}
+            require(saved.get(key, {}) == expected)
+        elif key in ("directors", "writers"):
+            require(saved.get(key, []) == [name.strip() for name in (value or [])[:MAX_CREDITS_PER_ROLE]])
+        elif key == "cast":
+            expected = [(member["name"].strip(), (member.get("character") or "").strip() or None)
+                        for member in (value or [])[:MAX_CREDITS_PER_ROLE]]
+            actual = [(member["name"], member.get("character")) for member in saved.get(key, [])]
+            require(actual == expected)
+        else:
+            require(saved.get(key) == value)
 
 
 async def create_top_level(kind, args, ctx):
@@ -57,6 +91,7 @@ async def create_top_level(kind, args, ctx):
     item = parse_content(kind, response)
     # 校验网站保存的访问范围和电影时长，再返回新草稿的标识。
     require(item["is_private"] == body["is_private"])
+    confirm_screen_info(item, body)
     if movie:
         require(item["duration_seconds"] == body["duration_seconds"])
     label = "电影" if movie else "剧集"
@@ -90,6 +125,7 @@ async def update_movie_metadata(args, ctx):
     response = await ctx.client.json("PATCH", "/api/admin/movies/" + movie_id, body)
     movie = parse_content("movie", response)
     require(movie["id"] == movie_id)
+    confirm_screen_info(movie, body)
     if "duration_seconds" in body:
         require(movie["duration_seconds"] == body["duration_seconds"])
     return receipt(movie, video_actions(movie, "movie"), "已更新电影元数据。")
@@ -103,6 +139,7 @@ async def update_series_metadata(args, ctx):
     response = await ctx.client.json("PATCH", "/api/admin/series/" + series_id, body)
     series = parse_content("series", response)
     require(series["id"] == series_id)
+    confirm_screen_info(series, body)
     return receipt(series, ["get_series_structure"], "已更新剧集元数据。")
 
 

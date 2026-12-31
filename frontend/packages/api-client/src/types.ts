@@ -13,6 +13,7 @@ export interface PublicGenre { id: string; name: string }
 export interface CatalogFacets { genres: PublicGenre[]; years: number[] }
 // 公开目录单张卡片所需的访问范围、元数据、海报和题材。
 export interface CatalogCard {
+  douban_rating?: number | null;
   is_private: boolean;
   id: string; kind: ContentKind; name: string; year: number | null; poster_url: string | null;
   published_at: string; genres: PublicGenre[]; genre_count: number;
@@ -123,8 +124,21 @@ export interface AdminContentListQuery {
   name?: string;
   page?: number;
 }
+// 演员姓名与可选的饰演角色，供同一份电影或剧集资料共用。
+export interface CastMember { name: string; character?: string | null }
+// 豆瓣评分与演职人员。写入时只提交要修改的字段，空值可清除。
+export interface ScreenInfo {
+  credit_photos?: Record<string, string>;
+  douban_rating?: number | null;
+  douban_url?: string | null;
+  directors?: string[];
+  writers?: string[];
+  cast?: CastMember[];
+  credits_source_url?: string | null;
+}
 // 公开电影详情及其可选视频和字幕 URL，供详情页和播放器使用。
 export interface MovieDetail {
+  screen_info?: ScreenInfo | null;
   is_private: boolean;
   id: string; kind: "movie"; name: string; synopsis: string; year: number | null;
   duration_seconds: number | null; poster_url: string | null; video_url: string | null; subtitle_url: string | null; genres: PublicGenre[];
@@ -137,6 +151,7 @@ export interface PublicEpisode {
 export interface PublicSeason { id: string; number: number; name?: string | null; episodes: PublicEpisode[] }
 // 公开剧集详情、访问范围和可见季列表，不包含管理媒体路径。
 export interface SeriesDetail {
+  screen_info?: ScreenInfo | null;
   is_private: boolean;
   id: string; kind: "series"; name: string; synopsis: string; year: number | null;
   poster_url: string | null; genres: PublicGenre[]; seasons: PublicSeason[];
@@ -244,6 +259,7 @@ export interface MediaSummary {
 }
 // 管理电影详情，含生命周期、版本、题材以及海报、视频和可选字幕摘要。
 export interface MovieResponse {
+  screen_info?: ScreenInfo | null;
   is_private: boolean;
   id: string; name: string; synopsis: string; year: number | null; duration_seconds: number | null;
   status: ContentStatus; version: number; published_at: string | null; archived_at: string | null;
@@ -251,7 +267,7 @@ export interface MovieResponse {
   subtitle: MediaSummary | null;
 }
 // 管理端创建电影时提交名称及初始访问范围。
-export interface CreateMovieRequest { name: string; is_private: boolean }
+export interface CreateMovieRequest { name: string; is_private: boolean; screen_info?: ScreenInfo }
 // 管理电影列表按状态和名称筛选的可选条件。
 export interface MovieListQuery { status?: ContentStatus; name?: string }
 // 管理写操作使用的乐观并发版本。
@@ -261,6 +277,7 @@ export interface PrivacyRequest { version: number; is_private: boolean }
 // 管理端修改草稿电影时提交版本及可选字段：name、synopsis 的 null 被拒绝，
 // genre_ids 的 null 保留原关联，只有 year、duration_seconds 的 null 清除对应数值。
 export interface UpdateMovieRequest {
+  screen_info?: ScreenInfo | null;
   version: number; name?: string | null; synopsis?: string | null; year?: number | null;
   duration_seconds?: number | null; genre_ids?: string[] | null;
 }
@@ -274,13 +291,14 @@ export interface EpisodeResponse {
 export interface SeasonResponse { id: string; number: number; name?: string | null; episodes: EpisodeResponse[] }
 // 管理剧集详情，含生命周期、版本、海报、题材及季列表。
 export interface SeriesResponse {
+  screen_info?: ScreenInfo | null;
   is_private: boolean;
   id: string; name: string; synopsis: string; year: number | null; status: ContentStatus; version: number;
   published_at: string | null; archived_at: string | null; created_at: string; updated_at: string;
   genres: GenreSummary[]; poster: MediaSummary | null; seasons: SeasonResponse[];
 }
 // 管理端创建剧集时提交名称及初始访问范围。
-export interface CreateSeriesRequest { name: string; is_private: boolean }
+export interface CreateSeriesRequest { name: string; is_private: boolean; screen_info?: ScreenInfo }
 // 管理剧集列表按状态和名称筛选的可选条件。
 export interface SeriesListQuery { status?: ContentStatus; name?: string }
 // 管理端新增季时提交所属剧集版本和季序号。
@@ -292,6 +310,7 @@ export interface CreateEpisodeRequest { version: number; number: number; name: s
 // 管理端修改草稿剧集时提交版本及可选字段：name、synopsis 的 null 被拒绝，
 // genre_ids 的 null 保留原关联，year 的 null 清除年份。
 export interface UpdateSeriesRequest {
+  screen_info?: ScreenInfo | null;
   version: number; name?: string | null; synopsis?: string | null; year?: number | null; genre_ids?: string[] | null;
 }
 // 管理端修改草稿单集时提交版本及可选字段：number、name 的 null 被拒绝，

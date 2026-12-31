@@ -83,6 +83,8 @@
 .mh-poster-card__frame.is-blank::after { content: none; }
 .mh-poster-card__copy { position: relative; padding: 14px; }
 .mh-poster-card__title { margin: 0; overflow: hidden; color: #f5f6fa; font-size: 0.98rem; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.mh-poster-card__rating { margin: 0 0 6px; color: var(--mh-color-text-muted); font-size: 11px; }
+.mh-poster-card__rating strong { color: #ffce67; font-size: 13px; font-variant-numeric: tabular-nums; }
 .mh-poster-card__meta { margin: 6px 0 10px; color: var(--mh-color-text-muted); font-size: 0.8rem; }
 .mh-poster-card__genres { display: flex; min-width: 0; gap: 5px; overflow: hidden; }
 .mh-poster-card__measurements { position: absolute; left: -10000px; visibility: hidden; pointer-events: none; }

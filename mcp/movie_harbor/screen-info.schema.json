@@ -1,0 +1,86 @@
+{
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "douban_rating": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 10
+    },
+    "douban_url": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 2048
+    },
+    "directors": {
+      "type": "array",
+      "description": "按提交顺序保存前二十位，超出的人员会被丢弃。",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "writers": {
+      "type": "array",
+      "description": "按提交顺序保存前二十位，超出的人员会被丢弃。",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "cast": {
+      "type": "array",
+      "description": "按提交顺序保存前二十位，超出的人员会被丢弃。",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "character": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 120
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "credits_source_url": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 2048
+    },
+    "credit_photos": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "以演职人员姓名为键，填写核实过的 HTTPS 照片地址。",
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 2048
+      }
+    }
+  },
+  "additionalProperties": false,
+  "minProperties": 1
+}

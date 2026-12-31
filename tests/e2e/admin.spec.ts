@@ -184,6 +184,12 @@ test("empty deployment initializes the admin and a movie completes its lifecycle
   await page.getByRole("button", { name: "＋ 新建内容" }).click();
   const name = `Lifecycle Movie ${Date.now()}`;
   await page.getByLabel("名称").fill(name);
+  const credits = page.locator(".credits-fields");
+  await expect(credits).not.toHaveAttribute("open", "");
+  await credits.locator("summary").click();
+  await credits.getByRole("button", { name: "添加导演" }).click();
+  await credits.getByRole("textbox", { name: "导演 1 姓名" }).fill("样例导演");
+  await credits.locator("summary").click();
   await page.getByRole("button", { name: "创建草稿" }).click();
   await expect(page.getByRole("heading", { name: "编辑电影草稿" })).toBeVisible();
   await page.getByLabel("年份").fill("2026");
@@ -208,7 +214,11 @@ test("empty deployment initializes the admin and a movie completes its lifecycle
   const movieVideoFiles = uploadedSince(beforeVideo);
   expect(movieVideoFiles).toHaveLength(1);
   let movie = (await api.get<Movie[]>(`/api/admin/movies?name=${encodeURIComponent(name)}`)).find((item) => item.name === name)!;
-  expect((await request.get(`/api/catalog/movies/${movie.id}`)).status()).toBe(200);
+  const publishedMovie = await request.get(`/api/catalog/movies/${movie.id}`);
+  expect(publishedMovie.status()).toBe(200);
+  expect((await publishedMovie.json()).screen_info).toMatchObject({
+    directors: ["样例导演"],
+  });
   await page.getByRole("button", { name: "归档", exact: true }).click();
   await expect(page.getByRole("button", { name: "原样发布" })).toBeVisible();
   expect((await request.get(`/api/catalog/movies/${movie.id}`)).status()).toBe(404);

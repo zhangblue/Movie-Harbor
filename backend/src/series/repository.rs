@@ -79,6 +79,10 @@ pub async fn persist_series(
             series::Column::Synopsis,
             Expr::value(value.synopsis.clone()),
         )
+        .col_expr(
+            series::Column::ScreenInfo,
+            Expr::value(value.screen_info.clone()),
+        )
         .col_expr(series::Column::Year, Expr::value(value.year))
         .col_expr(
             series::Column::PosterAssetId,

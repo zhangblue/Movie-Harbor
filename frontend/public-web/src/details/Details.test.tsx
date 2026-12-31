@@ -124,3 +124,47 @@ it("ignores an old movie response after navigation to series details", async () 
   await act(async () => old.resolve(json(movie)));
   expect(screen.queryByRole("heading", { name: "远方来信" })).not.toBeInTheDocument();
 });
+
+// 电影与剧集详情都把豆瓣评分标明来源，并在简介后展示演职人员。
+it.each([
+  ["/movies/movie-1", movie],
+  ["/series/series-1", series],
+])("shows the source and credits after the synopsis on %s", async (path, detail) => {
+  window.history.replaceState(null, "", path);
+  const source = "https://movie.douban.com/subject/1292052/";
+  serve((url) => url.pathname === `/api/catalog${path}` ? json({
+    ...detail,
+    screen_info: { douban_rating: 8.9, douban_url: source, directors: ["甲导演"], writers: ["乙编剧"],
+      cast: [{ name: "丙演员", character: "主角" }] },
+  }) : json({}, 404));
+  render(<App />);
+  expect(await screen.findByRole("link", { name: "豆瓣 8.9" })).toHaveAttribute("href", source);
+  const credits = screen.getByRole("region", { name: "演职人员" });
+  expect(credits).toHaveTextContent("甲导演");
+  expect(credits).toHaveTextContent("乙编剧");
+  expect(credits).toHaveTextContent("饰 主角");
+  expect(screen.getByText(detail.synopsis).compareDocumentPosition(credits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("shows a vertical list of five names without photos and reveals the rest on demand", async () => {
+  window.history.replaceState(null, "", "/movies/movie-1");
+  const cast = Array.from({ length: 20 }, (_, index) => ({ name: `演员 ${index + 1}` }));
+  serve((url) => url.pathname === "/api/catalog/movies/movie-1" ? json({
+    ...movie,
+    screen_info: { cast, credit_photos: { "演员 1": "https://example.com/photo.jpg" } },
+  }) : json({}, 404));
+  render(<App />);
+  const more = await screen.findByRole("button", { name: "显示更多" });
+  const list = screen.getByRole("list", { name: "演员名单" });
+  expect(list.querySelectorAll(".detail-person")).toHaveLength(5);
+  expect(more.closest("li")?.previousElementSibling).toHaveTextContent("演员 5");
+  expect(screen.queryByText("演员 6")).not.toBeInTheDocument();
+  expect(list.querySelector("img")).toBeNull();
+  await userEvent.click(more);
+  const collapse = screen.getByRole("button", { name: "收起" });
+  expect(list.querySelectorAll(".detail-person")).toHaveLength(20);
+  expect(collapse.closest("li")?.previousElementSibling).toHaveTextContent("演员 20");
+  await userEvent.click(collapse);
+  expect(screen.queryByText("演员 6")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "显示更多" })).toHaveFocus();
+});

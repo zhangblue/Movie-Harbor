@@ -289,3 +289,16 @@ p { color: var(--mh-color-text-muted); }
 }
 
 .agent-audit-accounts[hidden] { display: none; }
+
+/* 展示资料与基本信息共用表单尺寸，窄屏下输入项换行。 */
+.screen-info-fields { display: grid; gap: 12px; min-width: 0; padding: 12px; border: 1px solid var(--mh-color-border); border-radius: 8px; }
+.screen-info-fields legend { padding: 0 5px; font-weight: 700; }
+.screen-info-columns { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+.screen-info-cast { display: grid; gap: 8px; justify-items: start; }
+.screen-info-cast-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; width: 100%; }
+.screen-info-cast-row .mh-field { flex: 1 1 140px; min-width: 0; }
+
+.credits-fields { padding: 12px; border: 1px solid var(--mh-color-border); border-radius: 10px; min-width: 0; }
+.credits-fields > summary { cursor: pointer; }
+.credits-fields__group { display: grid; gap: 10px; justify-items: start; margin: 12px 0; }
+.credits-fields__group h3 { margin: 0; font-size: 1rem; }

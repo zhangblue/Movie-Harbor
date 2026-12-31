@@ -109,6 +109,33 @@ def parse_seasons(value):
     return seasons
 
 
+def parse_screen_info(value):
+    """只返回展示资料允许公开的字段，其他后端扩展不进入 MCP 回执。"""
+    if value is None:
+        return None
+    data = obj(value)
+    parsed = {}
+    for key in ("douban_url", "credits_source_url"):
+        if key in data:
+            parsed[key] = nullable(data, key, string)
+    if "douban_rating" in data:
+        rating = data["douban_rating"]
+        require(rating is None or (type(rating) in (float, int) and 0 <= rating <= 10))
+        parsed["douban_rating"] = rating
+    for key in ("directors", "writers"):
+        if key in data:
+            parsed[key] = [string(name) for name in array(data[key])]
+    if "cast" in data:
+        parsed["cast"] = []
+        for value in array(data["cast"]):
+            member = obj(value)
+            actor = {"name": string(member.get("name"))}
+            if "character" in member:
+                actor["character"] = nullable(member, "character", string)
+            parsed["cast"].append(actor)
+    return parsed
+
+
 def parse_content(kind, value, with_synopsis=False):
     """按电影或整剧的结构校验管理 API 返回的内容。"""
     data = obj(value)
@@ -118,6 +145,9 @@ def parse_content(kind, value, with_synopsis=False):
         "status": status(data.get("status")), "version": number(data.get("version")),
         "is_private": boolean(data.get("is_private")), "poster": nullable(data, "poster", media),
     }
+    # 旧服务可省略展示资料，但主动写入时必须从回执读回该字段。
+    if "screen_info" in data:
+        parsed["screen_info"] = parse_screen_info(data["screen_info"])
     # 简介编辑必须能读回简介，其他工具只读取所需字段。
     if with_synopsis:
         parsed["synopsis"] = string(data.get("synopsis"))

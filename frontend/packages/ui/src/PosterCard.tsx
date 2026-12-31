@@ -10,11 +10,12 @@ export interface PosterCardProps {
   posterUrl?: string | null;
   genres: readonly (string | { name: string })[];
   genreCount?: number;
+  rating?: number | null;
   className?: string;
 }
 
 // 由内容列表渲染海报卡片，按可用空间展示题材。
-export function PosterCard({ href, title, kind, year, posterUrl, genres, genreCount, className }: PosterCardProps) {
+export function PosterCard({ href, title, kind, year, posterUrl, genres, genreCount, rating, className }: PosterCardProps) {
   const names = genres
     .map((genre) => typeof genre === "string" ? genre : genre.name)
     .map((genre) => genre.trim())
@@ -72,6 +73,7 @@ export function PosterCard({ href, title, kind, year, posterUrl, genres, genreCo
       <div className="mh-poster-card__copy">
         <h2 className="mh-poster-card__title">{title}</h2>
         <p className="mh-poster-card__meta">{kindName} · {year ?? "年份未知"}</p>
+        {rating != null && <p className="mh-poster-card__rating">豆瓣 <strong>{rating.toFixed(1)}</strong> 分</p>}
         {total > 0 ? (
           <>
             <div ref={genresRef} className="mh-poster-card__genres" data-testid="genre-list" aria-label="题材">

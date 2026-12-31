@@ -5,6 +5,7 @@ import { useMounted } from "../app/useMounted";
 import { recoverForbiddenWrite } from "../auth/recoverForbiddenWrite";
 import { classifyEditorWriteError, mergeGenreChoices } from "../content/editorSupport";
 import { PrivacySelector } from "../content/PrivacySelector";
+import { ScreenInfoFields, screenInfoForm, screenInfoRequest, type ScreenInfoForm } from "../content/ScreenInfoFields";
 import { PosterPicker } from "./PosterPicker";
 import { SubtitlePicker, subtitleSelectionError, subtitleUploadMessage } from "./SubtitlePicker";
 import { VideoPicker } from "./VideoPicker";
@@ -23,6 +24,7 @@ function fieldsOf(movie: MovieResponse): Fields {
 export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () => {}, onDeleteFinalization = () => {}, initialDelete = false }: { movieId: string | null; onBack: () => void; onExpired: () => void; onDeleteSuccess?: () => void; onDeleteFinalization?: () => void; initialDelete?: boolean }) {
   const [movie, setMovie] = useState<MovieResponse | null>(null);
   const [fields, setFields] = useState<Fields>(empty);
+  const [screenDraft, setScreenDraft] = useState<ScreenInfoForm | null>(null);
   const [isPrivate, setIsPrivate] = useState(false);
   const [genres, setGenres] = useState<GenreResponse[]>([]);
   const [poster, setPoster] = useState<File | null>(null);
@@ -46,7 +48,7 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
   const selectionError = subtitleSelectionError(subtitle);
 
   // 接收服务端最新详情并同步界面，在加载或成功写入后调用。
-  function accept(value: MovieResponse) { setMovie(value); setFields(fieldsOf(value)); }
+  function accept(value: MovieResponse) { setMovie(value); setFields(fieldsOf(value)); setScreenDraft(null); }
   // 同步视频上传进度，上传事件到达且页面仍挂载时调用。
   function updateVideoUploadProgress(progress: ApiUploadProgress) {
     if (mounted.current) setVideoUploadProgress(progress);
@@ -135,6 +137,7 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
     setSubtitleError("");
     let saved = await updateMovie(movie.id, {
       version: movie.version, name: fields.name, synopsis: fields.synopsis,
+      ...(screenDraft ? { screen_info: screenInfoRequest(screenDraft) } : {}),
       year: fields.year === "" ? null : Number(fields.year),
       duration_seconds: fields.minutes === "" ? null : Math.round(Number(fields.minutes) * 60), genre_ids: fields.genreIds,
     });
@@ -205,6 +208,14 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
       else setNotice("草稿已保存。");
     });
   }
+  // 为非草稿电影单独保存展示资料，其他详情及媒体继续保持锁定。
+  async function savePublishedScreenInfo() {
+    if (!movie || !screenDraft) return;
+    await run(async () => {
+      const updated = await updateMovie(movie.id, { version: movie.version, screen_info: screenInfoRequest(screenDraft) });
+      if (mounted.current) { accept(updated); setNotice("评分和演职人员已保存。"); }
+    });
+  }
   // 使用当前版本转换电影状态，管理员选择发布、归档或转草稿时调用。
   async function transition(action: "publish" | "archive" | "draft") {
     if (!movie) return;
@@ -232,10 +243,12 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
       {warning && <p role="alert" className="error-message">{warning}</p>}
       {loading ? <p role="status">正在加载电影…</p> : !movie ? <form className="movie-form" onSubmit={(event) => {
         // 首次提交只创建草稿并接收服务端身份，后续字段和媒体保存复用同一编辑器。
-        event.preventDefault(); void run(async () => { const created = await createMovie(fields.name, isPrivate); if (mounted.current) accept(created); });
-      }}><Field label="名称" className="movie-field-medium"><input required value={fields.name} disabled={locked} onChange={(e) => setFields({ ...fields, name: e.target.value })} /></Field><PrivacySelector value={isPrivate} onChange={setIsPrivate} disabled={locked} /><Button variant="primary" type="submit" disabled={locked}>创建草稿</Button></form> : <div className="movie-editor-card">
+        event.preventDefault(); void run(async () => { const created = await createMovie(fields.name, isPrivate, screenDraft ? screenInfoRequest(screenDraft) : undefined); if (mounted.current) accept(created); });
+      }}><Field label="名称" className="movie-field-medium"><input required value={fields.name} disabled={locked} onChange={(e) => setFields({ ...fields, name: e.target.value })} /></Field><PrivacySelector value={isPrivate} onChange={setIsPrivate} disabled={locked} />
+        <ScreenInfoFields value={screenDraft ?? screenInfoForm()} disabled={locked} onChange={setScreenDraft} creditsOnly />
+        <Button variant="primary" type="submit" disabled={locked}>创建草稿</Button></form> : <div className="movie-editor-card">
         <PosterPicker current={movie.poster} file={poster} onSelect={setPoster} readOnly={readOnly} disabled={locked} />
-        <form className="movie-form" onSubmit={(event) => { /* 区分保存和发布按钮，把发布意图交给先保存媒体再发布的统一流程。 */ event.preventDefault(); const submitter = (event.nativeEvent as SubmitEvent).submitter; void save(submitter?.getAttribute("value") === "publish"); }}>
+        <form className="movie-form" onSubmit={(event) => { /* 区分保存和发布按钮，把发布意图交给先保存媒体再发布的统一流程。 */ event.preventDefault(); const submitter = (event.nativeEvent as SubmitEvent).submitter; if (readOnly) void savePublishedScreenInfo(); else void save(submitter?.getAttribute("value") === "publish"); }}>
           <Field label="名称" className="movie-field-medium"><input required disabled={readOnly || locked} value={fields.name} onChange={(e) => setFields({ ...fields, name: e.target.value })} /></Field>
           <PrivacySelector value={movie.is_private} onChange={setIsPrivate} disabled />
           <div className="movie-inline-fields">
@@ -243,6 +256,7 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
             <Field label="时长（分钟）" className="movie-field-short"><input type="number" min="0" step="any" disabled={readOnly || locked} value={fields.minutes} onChange={(e) => setFields({ ...fields, minutes: e.target.value })} /></Field>
           </div>
           <Field label="简介" className="movie-field-wide"><textarea rows={4} disabled={readOnly || locked} value={fields.synopsis} onChange={(e) => setFields({ ...fields, synopsis: e.target.value })} /></Field>
+          <ScreenInfoFields value={screenDraft ?? screenInfoForm(movie.screen_info)} disabled={locked} onChange={setScreenDraft} />
           <Field label="题材" className="movie-field-medium"><select multiple size={3} disabled={readOnly || locked} value={fields.genreIds} onChange={(e) => {
             // 已绑定但停用的题材无法重新选择，合并时保留这些关联以免编辑其他项意外删去。
             const retained = fields.genreIds.filter((genreId) => choices.some((g) => g.id === genreId && !g.enabled));
@@ -253,6 +267,7 @@ export function MovieEditor({ movieId, onBack, onExpired, onDeleteSuccess = () =
             onSelect={(selected) => { setSubtitle(selected); setSubtitleError(""); }}
             onRemove={() => { void removeSubtitle(); }} />
           <div className="movie-form-actions">
+            {readOnly && <Button type="submit" disabled={locked || !screenDraft}>保存评分和演职人员</Button>}
             {movie.status === "draft" && <><Button type="submit" disabled={locked}>保存草稿</Button><Button variant="primary" type="submit" value="publish" disabled={locked || !!selectionError}>发布</Button></>}
             {movie.status === "published" && <Button disabled={locked} onClick={() => { void transition("archive"); }}>归档</Button>}
             {movie.status === "archived" && <><Button disabled={locked} onClick={() => { void transition("publish"); }}>原样发布</Button><Button disabled={locked} onClick={() => { void transition("draft"); }}>转为草稿</Button></>}

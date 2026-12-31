@@ -18,6 +18,37 @@ test("published content is searchable and has public details", async ({ page, pl
   await api.dispose();
 });
 
+// 管理员补录已发布电影后，首页显示豆瓣分值，详情展示来源与完整职务。
+test("published screen info is visible on the home card and detail", async ({ page, playwright }) => {
+  const api = await AdminApi.login(playwright);
+  try {
+    const name = `Credits ${Date.now()}`;
+    const movie = await createPublishableMovie(api, name);
+    await api.write("patch", `/api/admin/movies/${movie.id}`, {
+      version: movie.version,
+      screen_info: {
+        douban_rating: 8.9,
+        douban_url: "https://movie.douban.com/subject/1292052/",
+        directors: ["测试导演"], writers: ["测试编剧"],
+        cast: [{ name: "测试演员", character: "主角" }],
+      },
+    });
+    await page.goto(`/?q=${encodeURIComponent(name)}`);
+    const card = page.getByRole("link", { name: `查看${name}详情` });
+    await expect(card.getByText("8.9", { exact: true })).toBeVisible();
+    await expect(card).toContainText("豆瓣 8.9 分");
+    await card.click();
+    await expect(page.getByRole("link", { name: "豆瓣 8.9" }))
+      .toHaveAttribute("href", "https://movie.douban.com/subject/1292052/");
+    const credits = page.getByRole("region", { name: "演职人员" });
+    await expect(credits).toContainText("测试导演");
+    await expect(credits).toContainText("测试编剧");
+    await expect(credits).toContainText("饰 主角");
+  } finally {
+    await api.dispose();
+  }
+});
+
 // Removing the server visibility predicate would expose both search results and direct details.
 // 验证匿名用户无法发现或读取私密内容，登录用户可以访问。
 test("anonymous users cannot discover or fetch private content while viewers can", async ({ request, playwright }) => {

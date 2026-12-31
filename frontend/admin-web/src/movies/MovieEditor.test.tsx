@@ -690,3 +690,42 @@ it("locks lifecycle actions when a successful transition's detail reload fails",
   expect(screen.getByRole("button", { name: "原样发布" })).toBeDisabled();
   expect(requests.filter((r) => r.method === "POST")).toHaveLength(1);
 });
+
+// 已发布电影可独立补录评分，保存时只写展示资料与当前版本。
+it("allows editing screen info without changing published movie fields", async () => {
+  const info = { douban_rating: 8.7, directors: ["甲导演"], writers: [], cast: [{ name: "乙演员", character: "主角" }], credit_photos: { "乙演员": "https://example.com/photo.jpg" }, douban_url: null, credits_source_url: null };
+  const recorded: Request[] = [];
+  fixture(movie({ status: "published", version: 7, screen_info: info }), (request) => {
+    if (request.method !== "PATCH") return undefined;
+    recorded.push(request);
+    return json(movie({ status: "published", version: 8, screen_info: { ...info, douban_rating: 9.0 } }));
+  });
+  render(<MovieEditor movieId="movie-1" onBack={() => {}} onExpired={() => {}} />);
+  const rating = await screen.findByRole("spinbutton", { name: "豆瓣评分" });
+  expect(rating).toHaveValue(8.7);
+  expect(screen.getByRole("textbox", { name: "名称" })).toBeDisabled();
+  fireEvent.change(rating, { target: { value: "9.0" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存评分和演职人员" }));
+  await screen.findByText("评分和演职人员已保存。");
+  expect(recorded.map((request) => request.body)).toEqual([{ version: 7, screen_info: { ...info, douban_rating: 9 } }]);
+});
+
+it("creates a movie with personnel from the initially collapsed module", async () => {
+  const requests = fixture();
+  const user = userEvent.setup();
+  editor(null);
+  const disclosure = await screen.findByText("演职人员（选填）", { selector: "summary" });
+  expect(disclosure.closest("details")).not.toHaveAttribute("open");
+  await user.click(disclosure);
+  await user.click(screen.getByRole("button", { name: "添加导演" }));
+  await user.type(screen.getByRole("textbox", { name: "导演 1 姓名" }), "甲导演");
+  expect(disclosure.closest("details")?.querySelector('input[type="file"], img')).toBeNull();
+  await user.click(disclosure);
+  await user.click(disclosure);
+  expect(screen.getByRole("textbox", { name: "导演 1 姓名" })).toHaveValue("甲导演");
+  await user.type(screen.getByRole("textbox", { name: "名称" }), "测试影片");
+  await user.click(screen.getByRole("button", { name: "创建草稿" }));
+  await screen.findByRole("button", { name: "保存草稿" });
+  expect(requests.find((request) => request.url === "/api/admin/movies" && request.method === "POST")?.body)
+    .toMatchObject({ name: "测试影片", screen_info: { directors: ["甲导演"], credit_photos: {} } });
+});

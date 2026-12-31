@@ -608,6 +608,9 @@
               },
               "exact": {
                 "type": "boolean"
+              },
+              "screen_info": {
+                "$ref": "screen-info.schema.json"
               }
             },
             "required": [
@@ -738,6 +741,9 @@
               },
               "exact": {
                 "type": "boolean"
+              },
+              "screen_info": {
+                "$ref": "screen-info.schema.json"
               }
             },
             "required": [
@@ -903,6 +909,9 @@
           "items": {
             "type": "string"
           }
+        },
+        "screen_info": {
+          "$ref": "screen-info.schema.json"
         }
       },
       "required": [
@@ -1714,7 +1723,7 @@
   },
   {
     "name": "create_movie",
-    "description": "创建完整电影草稿；必须提供非空简介、年代、整数分钟时长、题材和暂存海报 token，并携带入库确认 confirmed: true；访问范围默认公开，可显式选择私密。",
+    "description": "创建完整电影草稿；必须提供非空简介、年代、整数分钟时长、题材和暂存海报 token，并携带入库确认 confirmed: true；访问范围默认公开，可显式选择私密。 可提供已核实的豆瓣评分和演职人员，可选资料缺失时省略。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1759,6 +1768,9 @@
         "confirmed": {
           "type": "boolean",
           "const": true
+        },
+        "screen_info": {
+          "$ref": "screen-info.schema.json"
         }
       },
       "required": [
@@ -1817,7 +1829,7 @@
   },
   {
     "name": "update_movie_metadata",
-    "description": "按明确电影 ID 和版本仅更新提交的元数据字段；电影时长使用整数分钟。",
+    "description": "按明确电影 ID 和版本仅更新提交的元数据字段；电影时长使用整数分钟。 可单独更新评分和演职人员（包含已发布或归档内容）；screen_info 设为 null 可清除整组。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1854,6 +1866,9 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 35791394
+        },
+        "screen_info": {
+          "$ref": "screen-info.schema.json"
         }
       },
       "required": [
@@ -1907,7 +1922,7 @@
   },
   {
     "name": "create_series",
-    "description": "创建完整剧集草稿，必须提供非空简介、年代、题材和暂存海报 token，并携带入库确认 confirmed: true；访问范围默认公开，可显式选择私密；不隐式创建季或单集。",
+    "description": "创建完整剧集草稿，必须提供非空简介、年代、题材和暂存海报 token，并携带入库确认 confirmed: true；访问范围默认公开，可显式选择私密；不隐式创建季或单集。 可提供已核实的豆瓣评分和演职人员，可选资料缺失时省略。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1947,6 +1962,9 @@
         "confirmed": {
           "type": "boolean",
           "const": true
+        },
+        "screen_info": {
+          "$ref": "screen-info.schema.json"
         }
       },
       "required": [
@@ -2272,7 +2290,7 @@
   },
   {
     "name": "update_series_metadata",
-    "description": "按剧集 ID 和版本仅更新提交的元数据字段。",
+    "description": "按剧集 ID 和版本仅更新提交的元数据字段。 可单独更新评分和演职人员（包含已发布或归档内容）；screen_info 设为 null 可清除整组。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2304,6 +2322,9 @@
             "type": "string",
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           }
+        },
+        "screen_info": {
+          "$ref": "screen-info.schema.json"
         }
       },
       "required": [
