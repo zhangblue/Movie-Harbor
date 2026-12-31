@@ -41,6 +41,11 @@
 .mh-button--danger:hover:not(:disabled) { border-color: #92515d; background: #4a2b33; }
 .mh-button--compact { min-height: 31px; padding: 5px 10px; font-size: 0.78rem; }
 
+.mh-pagination__page { min-width: 32px; padding-inline: 8px; }
+.mh-pagination__page[aria-current="page"] { border-color: var(--mh-color-accent); background: var(--mh-color-accent); color: var(--mh-color-accent-ink); font-weight: 700; }
+.mh-pagination__page[aria-current="page"]:disabled { opacity: 0.72; }
+.mh-pagination__ellipsis { min-width: 20px; color: var(--mh-color-text-muted); text-align: center; }
+
 .mh-field { display: flex; flex-direction: column; gap: 7px; color: var(--mh-color-text-muted); }
 .mh-field__label { font-size: 0.78rem; font-weight: 700; }
 .mh-field :is(input, select, textarea) {

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, listViewerUsers, type ViewerUserPage, type ViewerUserSummary } from "@movie-harbor/api-client";
-import { Button } from "@movie-harbor/ui";
+import { Button, pageCount } from "@movie-harbor/ui";
 import { ContentPagination } from "../content/ContentPagination";
 import { UserDialog, type UserOperation } from "./UserDialog";
 import { trimViewerWhitespace } from "./userInput";
@@ -30,7 +30,7 @@ export function UserPage({ onExpired }: { onExpired: () => void }) {
     setError("");
     void listViewerUsers({ q: search || undefined, page, size: 20 }).then((result) => {
       if (ignore) return;
-      const lastPage = Math.max(1, Math.ceil(result.total / 20));
+      const lastPage = pageCount(result.total, 20);
       if (page > lastPage) { setPage(lastPage); return; }
       setData(result);
     }).catch((cause) => {

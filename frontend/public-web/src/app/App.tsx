@@ -111,11 +111,10 @@ export function App() {
     const startedAt = identity.current;
     return synchronizeViewerProgress(current.viewerId, () => startedAt === identity.current);
   }, []);
-  // 在访问受保护数据或页面重新可见时复用会话校验，失效则退出登录。
-  const validate = useCallback((discoverAnonymous = false) => {
-    const startedStatus = viewerRef.current.status;
-    if (startedStatus !== "authenticated" && !(discoverAnonymous && startedStatus === "anonymous")) return Promise.resolve(true);
+  // 同一身份的并发检查共用一次请求，临时故障交给公开页和助手各自处理。
+  const checkSession = useCallback(() => {
     if (validation.current) return validation.current;
+    const startedStatus = viewerRef.current.status;
     const startedAt = identity.current;
     // 校验结果只作用于发起时的身份；请求中的校验由并发调用复用。
     const request = getViewerSession((session) => acceptSession(session, startedAt)).then(
@@ -125,30 +124,33 @@ export function App() {
         if (startedAt !== identity.current || startedStatus === "anonymous") return false;
         // 明确的 401 代表会话已失效，关闭私密内容并阻止当前公开数据请求。
         if (cause instanceof ApiError && cause.status === 401) { expire(); return false; }
-        // 网络等非 401 失败无法证明会话失效：保留登录并允许公开请求继续，由其自身处理失败。
-        setMessage("暂时无法确认登录状态，请稍后重试。");
-        return true;
+        throw cause;
       },
-    ).finally(() => { /* 只清除本次共享校验，避免旧请求收尾时抹去新身份的校验。 */ if (validation.current === request) validation.current = undefined; });
+    ).finally(() => {
+      // 旧身份的请求结束时，新身份可能已发起另一轮检查。
+      if (validation.current === request) validation.current = undefined;
+    });
     validation.current = request;
     return request;
   }, [acceptSession, expire]);
-  // 助手历史可能含私密结果，校验服务暂不可用时暂停请求，等用户明确重试。
-  const validateAssistantSession = useCallback(async () => {
-    if (viewerRef.current.status !== "authenticated") return false;
+  // 公开页在临时故障时保留登录并继续请求，重新获得焦点时也可探测匿名用户的新会话。
+  const validate = useCallback(async (discoverAnonymous = false) => {
+    const status = viewerRef.current.status;
+    if (status !== "authenticated" && !(discoverAnonymous && status === "anonymous")) return true;
     const startedAt = identity.current;
     try {
-      await getViewerSession((session) => acceptSession(session, startedAt));
-      return startedAt === identity.current;
-    } catch (cause) {
+      return await checkSession();
+    } catch {
       if (startedAt !== identity.current) return false;
-      if (cause instanceof ApiError && cause.status === 401) {
-        expire();
-        return false;
-      }
-      throw cause;
+      setMessage("暂时无法确认登录状态，请稍后重试。");
+      return true;
     }
-  }, [acceptSession, expire]);
+  }, [checkSession]);
+  // 助手历史可能含私密结果，校验服务暂不可用时暂停请求，等用户明确重试。
+  const validateAssistantSession = useCallback(() => {
+    if (viewerRef.current.status !== "authenticated") return Promise.resolve(false);
+    return checkSession();
+  }, [checkSession]);
   useEffect(() => {
     let ignore = false;
     const startedAt = identity.current;

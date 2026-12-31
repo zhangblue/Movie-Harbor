@@ -68,6 +68,17 @@ export function AgentLauncher(props: AgentLauncherProps) {
   </>;
 }
 
+// 读取或提交个人对话前复核会话，等待期间关闭浮窗或切换账号就跳过请求。
+async function requestForSession<T>(
+  validateSession: AgentChatProps["validateSession"],
+  isCurrent: () => boolean,
+  request: () => Promise<T>,
+): Promise<T | undefined> {
+  if (validateSession && !(await validateSession())) return;
+  if (!isCurrent()) return;
+  return request();
+}
+
 // 显示当前账号问答、输入和待处理操作，供浮层打开期间使用。
 function AgentChat({ role, accountId, onExpired, onConfirmDraft, scope, storageKey, anchorMemory, isSessionCurrent, validateSession }: AgentChatProps) {
   const [turns, setTurns] = useState<AgentTurn[]>([]);
@@ -109,16 +120,16 @@ function AgentChat({ role, accountId, onExpired, onConfirmDraft, scope, storageK
       ? anchorMemory.current.anchor
       : readAgentSearchAnchor(storageKey);
     // 每个打开周期独立核验，旧周期的响应不能写回标签页或聊天窗口。
-    const current = () => !ignore && active.current && (requestContext.current.isSessionCurrent?.() ?? true);
+    const current = () => !ignore && isCurrent();
+    // 先验证本次打开时的引用，当前窗口校验失败时提供重试入口。
     async function restoreHistory() {
-      // 核对当前 Cookie 仍属于同一账号，再取回包含私密结果的个人历史。
-      if (validateSession && !(await validateSession())) {
-        if (current()) setHistoryState("error");
+      const page = await requestForSession(validateSession, current,
+        () => listAgentHistory(role, undefined, anchor, viewerId));
+      if (!current()) return;
+      if (!page) {
+        setHistoryState("error");
         return;
       }
-      if (!current()) return;
-      const page = await listAgentHistory(role, undefined, anchor, viewerId);
-      if (!current()) return;
       setTurns(page.items);
       setNext(page.next);
       setSearch(page.active_search);
@@ -164,10 +175,9 @@ function AgentChat({ role, accountId, onExpired, onConfirmDraft, scope, storageK
     setError("");
     try {
       // 翻页也可能取回私密资料，沿用首屏的会话检查。
-      if (validateSession && !(await validateSession())) return;
-      if (!isCurrent()) return;
-      const page = await listAgentHistory(role, next, undefined, viewerId);
-      if (!isCurrent()) return;
+      const page = await requestForSession(validateSession, isCurrent,
+        () => listAgentHistory(role, next, undefined, viewerId));
+      if (!page || !isCurrent()) return;
       scrollTarget.current = undefined;
       setTurns((current) => [...current, ...page.items]);
       setNext(page.next);
@@ -187,13 +197,11 @@ function AgentChat({ role, accountId, onExpired, onConfirmDraft, scope, storageK
     setNotice("");
     setSearchNotice("");
     try {
-      // 校验原身份仍有效，再向当前会话提交输入和搜索引用。
-      if (validateSession && !(await validateSession())) return;
-      if (!isCurrent()) return;
       // 直到成功回复前保持旧批次可见；只有新批次或明确失效才改变引用。
       const anchor = search?.turn_id;
-      const result = await chatWithAgent(role, prompt, anchor, viewerId);
-      if (!isCurrent()) return;
+      const result = await requestForSession(validateSession, isCurrent,
+        () => chatWithAgent(role, prompt, anchor, viewerId));
+      if (!result || !isCurrent()) return;
       if (result.search_notice || result.search) {
         setSearch(result.search);
         if (result.search) {

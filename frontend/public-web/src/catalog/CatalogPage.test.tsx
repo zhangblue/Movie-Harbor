@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "../app/App";
 import { catalog, deferred, json, movie, movieCard, seriesCard, serve } from "../test/fixtures";
-import { CatalogPagination } from "./CatalogPagination";
+import { CatalogPage } from "./CatalogPage";
 
 const styleElement = document.createElement("style");
 const publicStyles = readFileSync("src/styles.css", "utf8");
@@ -250,7 +250,9 @@ it("reserves the wrapped pagination height on narrow screens", () => {
 
 // 验证：无法导航时禁用全部目录分页操作。
 it("disables every catalog pagination action when navigation is unavailable", () => {
-  render(<CatalogPagination page={2} size={20} total={60} disabled onPage={() => undefined} />);
+  render(<CatalogPage data={{ items: [movieCard], page: 2, size: 20, total: 60 }} page={2}
+    loading error={undefined} retry={vi.fn()} onPage={vi.fn()} filtered={false}
+    privateOnly={false} onClear={vi.fn()} titleRef={{ current: null }} />);
   const navigation = screen.getByRole("navigation", { name: "目录分页" });
   for (const button of within(navigation).getAllByRole("button")) expect(button).toBeDisabled();
 });

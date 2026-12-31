@@ -1757,6 +1757,65 @@ async fn agent_search_preserves_duplicate_names_and_omits_unplayable_candidates(
 }
 
 #[tokio::test]
+/// 用相同的视频键验证助手 SQL 的播放资格与详情页 Rust 媒体链接规则。
+async fn agent_video_keys_match_movie_detail_urls_and_history() {
+    let db = database("agent_keys").await;
+    seed_agent_catalog(&db).await;
+    let movie_id = Uuid::from_u128(1);
+    let reference = AgentContentRef::Movie(movie_id);
+    // 只匹配夹具中的第一部电影，确保计数变化完全来自该视频键。
+    let filter = AgentCatalogFilter {
+        kind: CatalogKind::Movie,
+        keyword: Some("Synopsis for first".into()),
+        ..AgentCatalogFilter::default()
+    };
+    let stem = "ab0123456789abcdef0123456789abcd";
+    for (key, valid) in [
+        (format!("video/ab/{stem}.mp4"), true),
+        (format!("video/ab/{stem}.webm"), true),
+        (format!("video/ab/{stem}.ogv"), true),
+        (format!("video/ac/{stem}.mp4"), false),
+        (format!("video/a/{stem}.mp4"), false),
+        (format!("video/AB/{}.mp4", stem.to_uppercase()), false),
+        (format!("video/ab/{}F.mp4", &stem[..31]), false),
+        (format!("video/ab/{}g.mp4", &stem[..31]), false),
+        (format!("video/ab/{}.mp4", &stem[..31]), false),
+        (format!("video/ab/{stem}0.mp4"), false),
+        (format!("video/ab/{stem}.MP4"), false),
+        (format!("video/ab/{stem}.mkv"), false),
+        (format!("video/ab/{stem}.mp4.bak"), false),
+        (format!("poster/ab/{stem}.mp4"), false),
+        (format!("video/ab/../{stem}.mp4"), false),
+        (format!("video/ab/{stem}.mp4\n"), false),
+    ] {
+        // 保留已发布状态和资产归属，只替换存储键，模拟数据库中已有的异常记录。
+        db.execute(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE media_asset SET storage_key = $1 WHERE id = (SELECT video_asset_id FROM movie WHERE id = $2)",
+            [key.clone().into(), movie_id.into()],
+        ))
+        .await
+        .unwrap();
+
+        // 按预期值分别检查详情、搜索计数、卡片和历史占位，避免两端同时放宽时漏报。
+        let detail = query::movie_detail(&db, movie_id, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            detail.video_url,
+            valid.then(|| format!("/media/{key}")),
+            "{key:?}"
+        );
+        let page = search(&db, &filter, false).await.unwrap();
+        assert_eq!(page.total, u64::from(valid), "{key:?}");
+        assert_eq!(page.items.len(), usize::from(valid), "{key:?}");
+        let history = rehydrate(&db, &[reference], false).await.unwrap();
+        assert_eq!(history[0].is_some(), valid, "{key:?}");
+    }
+}
+
+#[tokio::test]
 /// 验证历史回读重新检查访问和播放，并按原始位置保留失效项及重复引用。
 async fn agent_rehydrate_refreshes_playback_and_preserves_reference_slots() {
     let db = database("agent_rehydrate").await;

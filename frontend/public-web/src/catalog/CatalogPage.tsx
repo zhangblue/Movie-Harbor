@@ -1,8 +1,8 @@
 import type { CatalogPage as CatalogPageData } from "@movie-harbor/api-client";
+import { pageCount, PaginationControls } from "@movie-harbor/ui";
 import type { RefObject } from "react";
 import { Loading, RequestError } from "../app/RequestState";
 import { CatalogGrid } from "./CatalogGrid";
-import { CatalogPagination } from "./CatalogPagination";
 
 // 共享目录结果边界只负责加载、错误、空状态、网格和分页，不再拥有 URL 或请求状态。
 export function CatalogPage({
@@ -19,7 +19,7 @@ export function CatalogPage({
   onClear: () => void;
   titleRef: RefObject<HTMLHeadingElement | null>;
 }) {
-  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.size)) : 1;
+  const totalPages = data ? pageCount(data.total, data.size) : 1;
   const pageInRange = page <= totalPages;
   const correctingResult = Boolean(data && data.page > totalPages);
   return <section className="browse-results" aria-labelledby="browse-results-title" aria-busy={loading}>
@@ -36,8 +36,9 @@ export function CatalogPage({
               {filtered && <button className="pill" type="button" onClick={onClear}>清除筛选</button>}
             </div>}
           <div className="pagination-slot">
-            {pageInRange && (data.total > data.size || page > 1) && <CatalogPagination page={page} size={data.size}
-              total={data.total} disabled={loading} onPage={onPage} />}
+            {totalPages > 1 && <nav className="pagination" aria-label="目录分页">
+              <PaginationControls page={page} totalPages={totalPages} disabled={loading} onPage={onPage} />
+            </nav>}
           </div>
         </> : null}
   </section>;

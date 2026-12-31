@@ -1,9 +1,8 @@
 import { ApiError, getViewerProgress, listViewerHistory, type ViewerHistoryItem, type ViewerHistoryPage } from "@movie-harbor/api-client";
 import { useEffect, useRef, useState } from "react";
-import { PosterFrame, seasonDisplayName } from "@movie-harbor/ui";
+import { playbackPath, PosterFrame, seasonDisplayName } from "@movie-harbor/ui";
 import { PosterPrivacyBadge } from "../app/PosterPrivacyBadge";
 import { useViewer } from "../auth/ViewerContext";
-import { playbackPath } from "../player/playbackPath";
 import { applyViewerProgressSnapshot, countPendingProgressOperations, getProgress, readProgressSnapshot, toMergeRequest } from "../player/progressStore";
 
 // 按当前设备时区格式化海报上的日期；排序仍使用完整的保存时间。

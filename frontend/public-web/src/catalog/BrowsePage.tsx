@@ -2,6 +2,7 @@ import {
   ApiError, listCatalog, listCatalogFacets, normalizeError,
   type CatalogFacets, type CatalogPage as CatalogPageData, type CaughtValue,
 } from "@movie-harbor/api-client";
+import { pageCount } from "@movie-harbor/ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Brand } from "../app/Brand";
 import { useViewer } from "../auth/ViewerContext";
@@ -109,7 +110,7 @@ export function BrowsePage({ search, navigate, account, basePath = "/browse" }: 
   // 当前请求成功后校正越界页；合法翻页则把焦点移回结果标题。
   useEffect(() => {
     if (!catalog.data || catalog.loading || catalog.key !== canonicalHref) return;
-    const totalPages = Math.max(1, Math.ceil(catalog.data.total / catalog.data.size));
+    const totalPages = pageCount(catalog.data.total, catalog.data.size);
     if (state.page > totalPages) {
       navigate(buildBrowseUrl(state, { page: totalPages }, basePath), true);
       return;
