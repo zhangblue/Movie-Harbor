@@ -53,6 +53,8 @@ async def search(kind, args, ctx):
         match = {"exact": exact, "has_poster": item["poster"] is not None}
         for field in ("id", "name", "year", "status", "version", "is_private"):
             match[field] = item[field]
+        if "screen_info" in item and item["screen_info"] is not None:
+            match["screen_info"] = item["screen_info"]
         if movie:
             # 网站存秒数，电影搜索结果展示整数分钟。
             match["duration_minutes"] = minutes(item["duration_seconds"])
@@ -114,8 +116,11 @@ async def get_series_structure(args, ctx):
     else:
         actions = ["create_episode", "set_season_name"] if seasons else ["create_season"]
         summary = f"已读取剧集结构，共 {len(seasons)} 季。"
-    return result(dict(series_id=series_id, version=series["version"], status=series["status"],
-                       seasons=seasons, next_actions=actions), summary)
+    data = dict(series_id=series_id, version=series["version"], status=series["status"],
+                seasons=seasons, next_actions=actions)
+    if series.get("screen_info") is not None:
+        data["screen_info"] = series["screen_info"]
+    return result(data, summary)
 
 
 async def read_genres(ctx):

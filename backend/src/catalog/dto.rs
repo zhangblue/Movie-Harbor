@@ -2,7 +2,9 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{content::literal_contains_pattern, media::path::controlled_media_url};
+use crate::{
+    content::literal_contains_pattern, media::path::controlled_media_url, screen_info::ScreenInfo,
+};
 
 pub const DEFAULT_PAGE_SIZE: u64 = 20;
 pub const MAX_PAGE_SIZE: u64 = 100;
@@ -143,6 +145,9 @@ pub struct PublicGenre {
 #[derive(Clone, Debug, Serialize)]
 // 承载公开目录卡片数据，供分页列表响应使用。
 pub struct CatalogCard {
+    /// 目录分页只返回评分，不携带完整演职人员资料。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub douban_rating: Option<f64>,
     pub id: String,
     pub is_private: bool,
     pub kind: String,
@@ -178,6 +183,9 @@ pub struct MovieDetail {
     pub kind: &'static str,
     pub name: String,
     pub synopsis: String,
+    /// 公开详情展示的豆瓣评分及演职人员。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_info: Option<ScreenInfo>,
     pub year: Option<i32>,
     pub duration_seconds: Option<i32>,
     pub poster_url: Option<String>,
@@ -194,6 +202,9 @@ pub struct SeriesDetail {
     pub kind: &'static str,
     pub name: String,
     pub synopsis: String,
+    /// 公开详情展示的豆瓣评分及演职人员。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_info: Option<ScreenInfo>,
     pub year: Option<i32>,
     pub poster_url: Option<String>,
     pub genres: Vec<PublicGenre>,

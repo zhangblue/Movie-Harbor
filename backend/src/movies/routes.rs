@@ -75,7 +75,7 @@ async fn create(
         StatusCode::CREATED,
         Json(match principal {
             ManagementPrincipal::Admin(_) => {
-                service::create(&state.db, input.name, input.is_private).await?
+                service::create(&state.db, input.name, input.is_private, input.screen_info).await?
             }
             ManagementPrincipal::Mcp { key_digest } => {
                 service::create_mcp(&state.db, input, &key_digest).await?

@@ -14,6 +14,7 @@ pub mod genres;
 pub mod media;
 pub mod movies;
 pub mod route_params;
+mod screen_info;
 pub mod series;
 pub mod site_agent;
 pub mod viewer_auth;

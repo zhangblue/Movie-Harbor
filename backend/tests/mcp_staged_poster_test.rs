@@ -800,21 +800,30 @@ async fn complete_draft(db: &support::TestDatabase, app: &Router) -> (Value, Str
 // Catches MCP creation accepting synopsis in JSON but discarding it before persistence.
 #[tokio::test]
 /// 验证 MCP 创建私密电影和剧集时保存简介。
-async fn mcp_private_movie_and_series_persist_synopsis() {
+async fn mcp_private_movie_and_series_persist_synopsis_and_screen_info() {
     let (db, app, root) = setup().await;
     for (path, table) in [
         ("/api/admin/movies", "movie"),
         ("/api/admin/series", "series"),
     ] {
-        let (payload, _) = complete_draft(&db, &app).await;
+        let (mut payload, _) = complete_draft(&db, &app).await;
+        payload["screen_info"] = serde_json::json!({
+            "douban_rating": 8.9, "directors": ["导演甲"], "writers": ["编剧乙"],
+            "cast": [{"name": "演员丙", "character": "角色"}]
+        });
         let response = mcp_post(&app, path, payload).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let result = body(response).await;
         assert_eq!(result["synopsis"], "一段完整简介。");
+        assert_eq!(result["screen_info"]["douban_rating"], 8.9);
+        assert_eq!(
+            result["screen_info"]["writers"],
+            serde_json::json!(["编剧乙"])
+        );
         let row = db
             .query_one(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                format!("SELECT synopsis,is_private FROM {table} WHERE id=$1"),
+                format!("SELECT synopsis,is_private,screen_info FROM {table} WHERE id=$1"),
                 [uuid::Uuid::parse_str(result["id"].as_str().unwrap())
                     .unwrap()
                     .into()],
@@ -827,6 +836,10 @@ async fn mcp_private_movie_and_series_persist_synopsis() {
             "一段完整简介。"
         );
         assert!(row.try_get::<bool>("", "is_private").unwrap());
+        assert_eq!(
+            row.try_get::<serde_json::Value>("", "screen_info").unwrap(),
+            result["screen_info"]
+        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }

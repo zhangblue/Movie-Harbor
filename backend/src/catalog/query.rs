@@ -6,6 +6,7 @@ use super::dto::{
 use crate::entities::{
     episode, genre, media_asset, movie, movie_genre, season, series, series_genre,
 };
+use crate::screen_info;
 use chrono::{DateTime, FixedOffset};
 use sea_orm::{
     AccessMode, ConnectionTrait, DatabaseConnection, DbErr, FromQueryResult, IsolationLevel,
@@ -15,6 +16,7 @@ use sea_orm::{
         Query, SelectStatement, SimpleExpr, UnionType, WithClause,
     },
 };
+use serde_json::Value;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -94,6 +96,11 @@ fn filtered_source(
     genre_ids: &[Uuid],
 ) -> SelectStatement {
     let mut source = published_source(kind, allow_public, allow_private);
+    // 只把分值带入目录分页，不为首页查询整份演职人员资料。
+    source.expr_as(
+        Expr::cust("(screen_info ->> 'douban_rating')::double precision"),
+        Alias::new("douban_rating"),
+    );
     if let Some(year) = year {
         source.and_where(Expr::col(Alias::new("year")).eq(year));
     }
@@ -296,7 +303,7 @@ pub fn catalog_items_query(filter: &CatalogFilter, include_private: bool) -> Sel
 fn detail_query(kind: CatalogKind, id: Uuid, include_private: bool) -> SelectStatement {
     let mut content = published_source(kind, true, include_private);
     content
-        .column(Alias::new("synopsis"))
+        .columns([Alias::new("synopsis"), Alias::new("screen_info")])
         .and_where(Expr::col(Alias::new("id")).eq(id));
     if kind == CatalogKind::Movie {
         content.columns([
@@ -429,6 +436,7 @@ fn join_subtitle(query: &mut SelectStatement, asset_id: impl sea_orm::sea_query:
 #[derive(Debug, FromQueryResult)]
 // 承载目录列表查询行，供转换公开卡片时使用。
 struct CatalogRow {
+    douban_rating: Option<f64>,
     id: Uuid,
     is_private: bool,
     kind: String,
@@ -445,6 +453,7 @@ struct MovieRow {
     is_private: bool,
     name: String,
     synopsis: String,
+    screen_info: Option<Value>,
     year: Option<i32>,
     duration_seconds: Option<i32>,
     poster_storage_key: Option<String>,
@@ -459,6 +468,7 @@ struct SeriesRow {
     is_private: bool,
     name: String,
     synopsis: String,
+    screen_info: Option<Value>,
     year: Option<i32>,
     poster_storage_key: Option<String>,
 }
@@ -709,6 +719,7 @@ async fn list_on<C: ConnectionTrait>(
                 .unwrap_or_default();
             let genre_count = all_genres.len();
             CatalogCard {
+                douban_rating: row.douban_rating,
                 id: row.id.to_string(),
                 is_private: row.is_private,
                 kind: row.kind,
@@ -784,6 +795,7 @@ async fn movie_detail_on<C: ConnectionTrait>(
         kind: "movie",
         name: row.name,
         synopsis: row.synopsis,
+        screen_info: screen_info::decode(row.screen_info)?,
         year: row.year,
         duration_seconds: row.duration_seconds,
         poster_url: media_url(row.poster_storage_key, "poster"),
@@ -854,6 +866,7 @@ async fn series_detail_on<C: ConnectionTrait>(
         kind: "series",
         name: row.name,
         synopsis: row.synopsis,
+        screen_info: screen_info::decode(row.screen_info)?,
         year: row.year,
         poster_url: media_url(row.poster_storage_key, "poster"),
         genres: genres.remove(&("series".into(), id)).unwrap_or_default(),

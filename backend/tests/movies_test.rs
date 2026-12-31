@@ -2008,3 +2008,130 @@ async fn admin_movie_create_ignores_mcp_metadata() {
         assert_eq!(result["genres"], json!([]));
     }
 }
+
+/// 验证电影和整剧展示资料可选、按版本补录，且不会放开已发布内容的其他字段。
+#[tokio::test]
+async fn screen_info_can_be_saved_cleared_and_read_from_public_catalog() {
+    let root = TempRoot::new();
+    let db = database().await;
+    let app = app::build(db.clone(), &config(root.as_ref()))
+        .await
+        .unwrap();
+    let (cookie, csrf) = credentials(&app).await;
+    for (collection, table) in [("movies", "movie"), ("series", "series")] {
+        let path = format!("/api/admin/{collection}");
+        let created = write(
+            &app,
+            "POST",
+            &path,
+            json!({
+                "name": format!("样片 {table}"), "is_private": false,
+                "screen_info": {
+                    "douban_rating": 8.9, "douban_url": "https://movie.douban.com/subject/1292052/",
+                    "directors": [" 甲导演 "], "writers": ["乙编剧"],
+                    "cast": [{"name": "丙演员", "character": "角色"}],
+                    "credits_source_url": "https://example.com/credits"
+                }
+            }),
+            &cookie,
+            &csrf,
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let item = body(created).await;
+        assert_eq!(item["screen_info"]["directors"], json!(["甲导演"]));
+        let id = item["id"].as_str().unwrap();
+        let member = format!("{path}/{id}");
+        let invalid = write(
+            &app,
+            "PATCH",
+            &member,
+            json!({
+                "version": 1, "screen_info": {"douban_rating": 10.1}
+            }),
+            &cookie,
+            &csrf,
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bad_link = write(&app, "PATCH", &member, json!({
+            "version": 1, "screen_info": {"douban_url": "https://movie.douban.com.example.com/subject/1292052/"}
+        }), &cookie, &csrf).await;
+        assert_eq!(bad_link.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        // 直接置发布状态，以便独立验证展示字段与生命周期规则的交界。
+        sql(
+            &db,
+            &format!("UPDATE {table} SET status='published', published_at=NOW() WHERE id='{id}'"),
+        )
+        .await;
+        let forbidden = write(
+            &app,
+            "PATCH",
+            &member,
+            json!({
+                "version": 1, "name": "不得修改", "screen_info": {"douban_rating": 9.0}
+            }),
+            &cookie,
+            &csrf,
+        )
+        .await;
+        assert_eq!(forbidden.status(), StatusCode::CONFLICT);
+        let updated = write(
+            &app,
+            "PATCH",
+            &member,
+            json!({
+                "version": 1, "screen_info": {"douban_rating": 9.0}
+            }),
+            &cookie,
+            &csrf,
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated = body(updated).await;
+        assert_eq!(updated["version"], 2);
+        assert_eq!(updated["status"], "published");
+        assert_eq!(
+            updated["screen_info"]["cast"],
+            json!([{"name": "丙演员", "character": "角色"}])
+        );
+        let public = format!("/api/catalog/{collection}/{id}");
+        let detail = body(request(&app, "GET", &public, json!(null), None, None, None).await).await;
+        assert_eq!(detail["screen_info"], updated["screen_info"]);
+        let catalog =
+            body(request(&app, "GET", "/api/catalog", json!(null), None, None, None).await).await;
+        let card = catalog["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["id"] == id)
+            .unwrap();
+        assert_eq!(card["douban_rating"], 9.0);
+        assert!(card.get("screen_info").is_none());
+        let stale = write(
+            &app,
+            "PATCH",
+            &member,
+            json!({
+                "version": 1, "screen_info": null
+            }),
+            &cookie,
+            &csrf,
+        )
+        .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let cleared = write(
+            &app,
+            "PATCH",
+            &member,
+            json!({
+                "version": 2, "screen_info": null
+            }),
+            &cookie,
+            &csrf,
+        )
+        .await;
+        assert_eq!(cleared.status(), StatusCode::OK);
+        assert_eq!(body(cleared).await["screen_info"], Value::Null);
+    }
+}

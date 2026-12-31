@@ -15,6 +15,7 @@ mod m20261204_000011_webvtt_subtitles;
 mod m20261204_000012_season_display_names;
 
 mod m20261230_000013_agent_search_snapshot;
+mod m20261230_000014_screen_info;
 
 /// 提供迁移器入口，供数据库升级和回滚时选择有序迁移。
 pub struct Migrator;
@@ -37,6 +38,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261204_000011_webvtt_subtitles::Migration),
             Box::new(m20261204_000012_season_display_names::Migration),
             Box::new(m20261230_000013_agent_search_snapshot::Migration),
+            Box::new(m20261230_000014_screen_info::Migration),
         ]
     }
 }

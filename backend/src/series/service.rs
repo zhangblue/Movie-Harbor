@@ -8,6 +8,7 @@ use crate::{
     genres,
     media::{LocalMediaStorage, is_publishable_asset, removal, staged_poster},
     movies::dto::{DeleteImpactResponse, DeleteResultResponse},
+    screen_info::{self, ScreenInfo},
 };
 use axum::{
     Json,
@@ -205,13 +206,20 @@ pub async fn create(
     db: &DatabaseConnection,
     name: String,
     is_private: bool,
+    screen_info: Option<ScreenInfo>,
 ) -> Result<SeriesResponse, SeriesError> {
     let name = normalize_required(name)?;
+    let screen_info = screen_info
+        .map(ScreenInfo::encode)
+        .transpose()
+        .map_err(|_| SeriesError::Validation(vec!["screen_info"]))?
+        .flatten();
     let model = series::ActiveModel {
         id: Set(Uuid::new_v4()),
         name: Set(name),
         is_private: Set(is_private),
         synopsis: Set(String::new()),
+        screen_info: Set(screen_info),
         status: Set("draft".into()),
         version: Set(1),
         ..Default::default()
@@ -247,6 +255,12 @@ pub async fn create_mcp(
         .staged_poster_token
         .filter(|token| !token.trim().is_empty())
         .ok_or(SeriesError::Validation(vec!["poster"]))?;
+    let screen_info = input
+        .screen_info
+        .map(ScreenInfo::encode)
+        .transpose()
+        .map_err(|_| SeriesError::Validation(vec!["screen_info"]))?
+        .flatten();
     // 与电影创建保持一致：先取得媒体事务锁，再依次锁暂存海报和题材，内容/独占归属/关系与 token 删除同事务提交。
     let tx = crate::media::transaction::begin(db).await?;
     let poster =
@@ -266,6 +280,7 @@ pub async fn create_mcp(
         name: Set(name),
         is_private: Set(input.is_private),
         synopsis: Set(synopsis),
+        screen_info: Set(screen_info),
         year: Set(Some(year)),
         poster_asset_id: Set(Some(poster.asset.id)),
         status: Set("draft".into()),
@@ -321,9 +336,17 @@ pub async fn update(
     let tx = db.begin().await?;
     let mut model = repository::find_locked(&tx, id).await?;
     require_version(model.version, input.version)?;
-    if model.status != "draft" {
+    // 已发布及归档内容仅允许补录展示资料，不放开其他内容字段。
+    let only_screen_info = !matches!(input.screen_info, crate::content::Patch::Missing)
+        && matches!(input.name, crate::content::Patch::Missing)
+        && matches!(input.synopsis, crate::content::Patch::Missing)
+        && matches!(input.year, crate::content::Patch::Missing)
+        && input.genre_ids.is_none();
+    if model.status != "draft" && !only_screen_info {
         return Err(SeriesError::Conflict);
     }
+    screen_info::apply(&mut model.screen_info, input.screen_info)
+        .map_err(|_| SeriesError::Validation(vec!["screen_info"]))?;
     apply_text(&mut model.name, input.name, true)?;
     apply_text(&mut model.synopsis, input.synopsis, false)?;
     apply_optional_i32(&mut model.year, input.year, false)?;

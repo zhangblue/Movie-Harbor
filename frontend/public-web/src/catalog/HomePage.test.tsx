@@ -42,3 +42,16 @@ it("uses the complete browse experience as the home page", async () => {
   await user.click(screen.getByRole("button", { name: "电影" }));
   await waitFor(() => expect(location.pathname + location.search).toBe("/?kind=movie"));
 });
+
+// 首页显示豆瓣评分，旧影片没有评分时无需占位。
+it("shows the Douban rating between the metadata and genres", async () => {
+  vi.stubGlobal("fetch", (input: string) => {
+    const url = new URL(input, "http://localhost");
+    if (url.pathname === "/api/catalog") return Promise.resolve(catalog([{ ...movieCard, douban_rating: 8.9 }]));
+    if (url.pathname === "/api/catalog/facets") return Promise.resolve(json({ genres: [], years: [] }));
+    return Promise.resolve(json({}, 401));
+  });
+  render(<App />);
+  expect(await screen.findByText("8.9", { exact: true })).toBeVisible();
+  expect(screen.getByText("8.9", { exact: true }).parentElement).toHaveTextContent("豆瓣 8.9 分");
+});

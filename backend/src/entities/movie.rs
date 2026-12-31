@@ -8,6 +8,8 @@ pub struct Model {
     pub id: Uuid,
     pub name: String,
     pub synopsis: String,
+    /// 保存可选的豆瓣评分及演职人员。
+    pub screen_info: Option<Json>,
     pub year: Option<i32>,
     pub duration_seconds: Option<i32>,
     pub poster_asset_id: Option<Uuid>,

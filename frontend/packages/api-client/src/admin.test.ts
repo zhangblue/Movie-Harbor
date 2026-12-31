@@ -4,7 +4,7 @@ import { apiErrorCode, bulkActionProblems, bulkUpdateAdminContent, changePasswor
 import { ApiError, apiRequest, clearCsrfToken, setCsrfToken } from "./http";
 import * as client from "./index";
 import type {
-  AdminContentListItem, CatalogCard, CreateMovieRequest, CreateSeriesRequest,
+  AdminContentListItem, CatalogCard, CreateMovieRequest, CreateSeriesRequest, ScreenInfo,
   MovieDetail, MovieResponse, PrivacyRequest, SeriesDetail, SeriesResponse,
   AdminBulkActionRequest, AdminBulkProblem, ViewerSessionResponse, ViewerUserPage, ViewerUserSummary, JsonValue,
 } from "./index";
@@ -559,8 +559,8 @@ it("exports required viewer and privacy DTO contracts from the package", () => {
   }>();
   expectTypeOf<ViewerUserPage["summary"]>().toEqualTypeOf<{ total_users: number; active_users: number; latest_user: ViewerUserSummary | null }>();
   expectTypeOf<PrivacyRequest>().toEqualTypeOf<{ version: number; is_private: boolean }>();
-  expectTypeOf<CreateMovieRequest>().toEqualTypeOf<{ name: string; is_private: boolean }>();
-  expectTypeOf<CreateSeriesRequest>().toEqualTypeOf<{ name: string; is_private: boolean }>();
+  expectTypeOf<CreateMovieRequest>().toEqualTypeOf<{ name: string; is_private: boolean; screen_info?: ScreenInfo }>();
+  expectTypeOf<CreateSeriesRequest>().toEqualTypeOf<{ name: string; is_private: boolean; screen_info?: ScreenInfo }>();
   expectTypeOf<Pick<AdminContentListItem | CatalogCard | MovieDetail | MovieResponse | SeriesDetail | SeriesResponse, "is_private">>()
     .toEqualTypeOf<{ is_private: boolean }>();
   if (false) {

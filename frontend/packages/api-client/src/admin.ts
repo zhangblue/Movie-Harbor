@@ -3,7 +3,7 @@ import { isJsonObject, type JsonValue } from "./dataTypes";
 import type {
   AdminBulkActionRequest, AdminBulkActionResponse, AdminBulkProblem, AdminContentListQuery, AdminContentPage, AdminSystemOverview, ChangePasswordRequest, ContentStatus, EpisodeEnvelope, GenreResponse, LoginRequest, LoginResponse,
   ChildDeleteImpactResponse, DeleteImpactResponse, DeleteResultResponse, MediaAssetResponse, MovieResponse, ReorderGenre, SeriesResponse, SessionResponse,
-  UpdateEpisodeRequest, UpdateMovieRequest, UpdateSeriesRequest,
+  UpdateEpisodeRequest, UpdateMovieRequest, UpdateSeriesRequest, ScreenInfo,
   ChangeViewerUserPasswordRequest, CreateMovieRequest, CreateSeriesRequest, CreateViewerUserRequest,
   MediaWriteVersion, PrivacyRequest, ViewerUserListQuery, ViewerUserPage, ViewerUserSummary,
 } from "./types";
@@ -137,8 +137,8 @@ export async function listMovies(query: ListQuery = {}): Promise<MovieResponse[]
   return requiredResponse(await apiRequest<MovieResponse[]>("/api/admin/movies", { query }));
 }
 // 在管理操作时创建电影，将请求结果或失败交给调用方处理。
-export async function createMovie(name: string, isPrivate: boolean): Promise<MovieResponse> {
-  return requiredResponse(await apiRequest<MovieResponse, CreateMovieRequest>("/api/admin/movies", { method: "POST", json: { name, is_private: isPrivate } }));
+export async function createMovie(name: string, isPrivate: boolean, screenInfo?: ScreenInfo): Promise<MovieResponse> {
+  return requiredResponse(await apiRequest<MovieResponse, CreateMovieRequest>("/api/admin/movies", { method: "POST", json: { name, is_private: isPrivate, ...(screenInfo ? { screen_info: screenInfo } : {}) } }));
 }
 // 在管理操作时设置电影访问范围，将请求结果或失败交给调用方处理。
 export async function setMoviePrivacy(id: string, version: number, isPrivate: boolean): Promise<MovieResponse> {
@@ -170,8 +170,8 @@ export async function listSeries(query: ListQuery = {}): Promise<SeriesResponse[
   return requiredResponse(await apiRequest<SeriesResponse[]>("/api/admin/series", { query }));
 }
 // 在管理操作时创建剧集，将请求结果或失败交给调用方处理。
-export async function createSeries(name: string, isPrivate: boolean): Promise<SeriesResponse> {
-  return requiredResponse(await apiRequest<SeriesResponse, CreateSeriesRequest>("/api/admin/series", { method: "POST", json: { name, is_private: isPrivate } }));
+export async function createSeries(name: string, isPrivate: boolean, screenInfo?: ScreenInfo): Promise<SeriesResponse> {
+  return requiredResponse(await apiRequest<SeriesResponse, CreateSeriesRequest>("/api/admin/series", { method: "POST", json: { name, is_private: isPrivate, ...(screenInfo ? { screen_info: screenInfo } : {}) } }));
 }
 // 在管理操作时设置剧集访问范围，将请求结果或失败交给调用方处理。
 export async function setSeriesPrivacy(id: string, version: number, isPrivate: boolean): Promise<SeriesResponse> {

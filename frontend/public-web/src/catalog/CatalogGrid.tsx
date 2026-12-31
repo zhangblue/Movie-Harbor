@@ -8,7 +8,7 @@ export function CatalogGrid({ items }: { items: CatalogCard[] }) {
     {items.map((item) => <li key={`${item.kind}:${item.id}`}>
       <PosterCard href={detailPath(item)}
         title={item.name} kind={item.kind} year={item.year} posterUrl={item.poster_url}
-        genres={item.genres} genreCount={item.genre_count} />
+        genres={item.genres} genreCount={item.genre_count} rating={item.douban_rating} />
       {item.is_private && <PosterPrivacyBadge />}
     </li>)}
   </ul>;

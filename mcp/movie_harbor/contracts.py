@@ -9,7 +9,22 @@ from jsonschema import Draft202012Validator, FormatChecker, ValidationError, val
 from .common import ToolError
 
 # 和源文件放在一起的工具目录可以在没有网络、没有后端数据库的情况下读取。
-CATALOG = json.loads(Path(__file__).with_name("tools.json").read_text(encoding="utf-8"))
+_schema_ref = "screen-info.schema.json"
+_screen_info_schema = json.loads(Path(__file__).with_name(_schema_ref).read_text(encoding="utf-8"))
+
+
+def _inline_screen_info(value):
+    """发送工具清单前内联本地共享契约，客户端无需另行解析外部文件。"""
+    if isinstance(value, list):
+        return [_inline_screen_info(item) for item in value]
+    if isinstance(value, dict):
+        if value == {"$ref": _schema_ref}:
+            return _screen_info_schema
+        return {key: _inline_screen_info(item) for key, item in value.items()}
+    return value
+
+
+CATALOG = _inline_screen_info(json.loads(Path(__file__).with_name("tools.json").read_text(encoding="utf-8")))
 INSTRUCTIONS = Path(__file__).with_name("instructions.txt").read_text(encoding="utf-8").strip()
 
 

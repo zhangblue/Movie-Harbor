@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { MovieDetail, SeriesDetail } from "@movie-harbor/api-client";
 import { PageHeading } from "../app/PageHeading";
+import { Credits, DoubanRating } from "./ScreenInfo";
 
 // 在单集列表渲染时将时长转换为展示文字。
 export function durationLabel(seconds: number | null) {
@@ -20,9 +21,12 @@ export function DetailsLayout({ detail, children }: { detail: MovieDetail | Seri
       <div className="detail-copy">
         {detail.is_private && <span className="privacy-badge">私密</span>}
         <p className="detail-meta">{detail.kind === "movie" ? "电影" : "剧集"} · {detail.year ?? "年份未知"}
-          {detail.kind === "movie" ? ` · ${durationLabel(detail.duration_seconds)}` : ""}</p>
+          {detail.kind === "movie" ? ` · ${durationLabel(detail.duration_seconds)}` : ""}
+          <DoubanRating info={detail.screen_info} />
+        </p>
         <div className="detail-genres" aria-label="全部题材">{detail.genres.map((genre) => <span className="mh-genre" key={genre.id}>{genre.name}</span>)}</div>
         <p className="synopsis">{detail.synopsis || "暂无简介。"}</p>
+        <Credits info={detail.screen_info} />
         {children}
       </div>
     </article>

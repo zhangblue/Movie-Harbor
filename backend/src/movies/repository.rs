@@ -73,6 +73,10 @@ pub async fn persist(
     let result = movie::Entity::update_many()
         .col_expr(movie::Column::Name, Expr::value(value.name.clone()))
         .col_expr(movie::Column::Synopsis, Expr::value(value.synopsis.clone()))
+        .col_expr(
+            movie::Column::ScreenInfo,
+            Expr::value(value.screen_info.clone()),
+        )
         .col_expr(movie::Column::Year, Expr::value(value.year))
         .col_expr(
             movie::Column::DurationSeconds,
