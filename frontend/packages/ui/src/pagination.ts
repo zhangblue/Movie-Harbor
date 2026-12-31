@@ -1,3 +1,8 @@
+// 供列表修正越界页和渲染分页栏时使用，空列表也保留第 1 页。
+export function pageCount(total: number, size: number): number {
+  return Math.max(1, Math.ceil(total / size));
+}
+
 // 共享分页窗口中的页码或省略号，供目录和管理分页控件渲染。
 export type PaginationItem = number | "ellipsis";
 

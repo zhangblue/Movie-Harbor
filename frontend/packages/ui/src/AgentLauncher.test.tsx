@@ -269,6 +269,24 @@ it("在浏览器禁止会话存储时保留内存锚点", async () => {
   expect(chatWithAgent).toHaveBeenCalledWith("viewer", "第一部讲什么", "21", "viewer-a");
 });
 
+// 校验期间关闭浮窗时，迟到的通过结果不能触发翻页或发送请求。
+it.each(["翻页", "发送"])("%s 等待校验时关闭浮窗会终止后续请求", async (action) => {
+  vi.mocked(listAgentHistory).mockResolvedValueOnce({ items: [], next: "17" });
+  let finish!: (valid: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => { finish = resolve; });
+  const validateSession = vi.fn().mockResolvedValueOnce(true).mockReturnValueOnce(pending);
+  render(<AgentLauncher {...viewer} validateSession={validateSession} />);
+  const dialog = await open();
+  const older = await dialog.findByRole("button", { name: "更早的对话" });
+  if (action === "翻页") fireEvent.click(older);
+  else send("还有哪些电影");
+  expect(validateSession).toHaveBeenCalledTimes(2);
+  fireEvent.click(dialog.getByRole("button", { name: "关闭影片助手" }));
+  await act(async () => { finish(true); });
+  expect(listAgentHistory).toHaveBeenCalledTimes(1);
+  expect(chatWithAgent).not.toHaveBeenCalled();
+});
+
 // 首屏临时故障后，重试必须使用原引用，成功前不允许发送脱离上下文的消息。
 it("历史重新载入前禁用发送，并使用同一个锚点重试", async () => {
   sessionStorage.setItem(key, "21");

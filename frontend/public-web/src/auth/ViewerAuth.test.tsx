@@ -668,6 +668,28 @@ it("routes agent results inside the public application and removes the anchor on
   expect(sessionStorage.getItem("movie-harbor:agent-search:viewer:viewer-1")).toBeNull();
 });
 
+// 公开页和助手并发校验时共用请求，临时失败只允许公开浏览继续。
+it.each(["focus", "assistant"])("shares session validation when %s starts first and keeps history private on failure", async (first) => {
+  const state = server(true);
+  render(<App />);
+  await screen.findByRole("link", { name: "查看远方来信详情" });
+  const trigger = screen.getByRole("button", { name: "影片助手" });
+  const pending = deferred<Response>();
+  state.sessionResponse = pending.promise;
+  state.requests.length = 0;
+  if (first === "assistant") fireEvent.click(trigger);
+  act(() => { window.dispatchEvent(new Event("focus")); });
+  if (first === "focus") fireEvent.click(trigger);
+  expect(state.requests.filter(({ url }) => url.pathname === "/api/viewer/session")).toHaveLength(1);
+  await act(async () => pending.resolve(json({}, 503)));
+  expect(await screen.findByText("暂时无法确认登录状态，请稍后重试。")).toBeVisible();
+  expect(screen.getByText("未能加载对话，请重试。")).toBeVisible();
+  expect(state.requests.some(({ url }) => url.pathname === "/api/viewer/agent/history")).toBe(false);
+  state.sessionResponse = undefined;
+  fireEvent.click(screen.getByRole("button", { name: "重试加载对话" }));
+  expect(await screen.findByText("之前的回答")).toBeVisible();
+});
+
 // 其他标签页写入新 Cookie 后，首次打开必须先确认账号才能读取私密记录。
 it("checks the viewer identity before requesting agent history", async () => {
   const state = server(true);

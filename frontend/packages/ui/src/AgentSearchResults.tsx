@@ -1,14 +1,15 @@
 import type { AgentSearchCard, AgentSearchResult } from "@movie-harbor/api-client";
+import { detailPath, playbackPath, type PlaybackTarget } from "./contentPaths";
 import { PosterFrame } from "./PosterFrame";
 
 // 为站内详情和播放生成根路径，后台和公开站使用同一组链接。
 function SearchCard({ card }: { card: AgentSearchCard }) {
   const { playback } = card;
   const movie = playback.kind === "movie";
-  const detail = movie
-    ? `/movies/${encodeURIComponent(playback.movie_id)}`
-    : `/series/${encodeURIComponent(playback.series_id)}`;
-  const play = movie ? `${detail}/play` : `${detail}/play/${encodeURIComponent(playback.episode_id)}`;
+  // 服务端已选定首个可播放单集，两条链接共用同一个目标。
+  const target: PlaybackTarget = movie
+    ? { kind: "movie", id: playback.movie_id }
+    : { kind: "episode", seriesId: playback.series_id, id: playback.episode_id };
   const playLabel = movie ? "播放" : "从第一集播放";
   const metadata = [
     movie ? "电影" : "剧集",
@@ -24,8 +25,8 @@ function SearchCard({ card }: { card: AgentSearchCard }) {
       <div className="mh-agent-card__meta">{metadata.join(" · ")}</div>
       {card.synopsis && <div className="mh-agent-card__synopsis">{card.synopsis}</div>}
       <div className="mh-agent-card__links">
-        <a className="mh-button mh-button--compact" href={detail} aria-label={`查看${card.name}详情`}>详情</a>
-        <a className="mh-button mh-button--compact" href={play} aria-label={`${playLabel}${card.name}`}>{playLabel}</a>
+        <a className="mh-button mh-button--compact" href={detailPath(target)} aria-label={`查看${card.name}详情`}>详情</a>
+        <a className="mh-button mh-button--compact" href={playbackPath(target)} aria-label={`${playLabel}${card.name}`}>{playLabel}</a>
       </div>
     </div>
   </div>;

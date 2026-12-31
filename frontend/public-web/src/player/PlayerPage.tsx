@@ -1,4 +1,4 @@
-import { seasonDisplayName } from "@movie-harbor/ui";
+import { detailPath, playbackPath, seasonDisplayName } from "@movie-harbor/ui";
 import { useViewer } from "../auth/ViewerContext";
 import { useCallback, useEffect } from "react";
 import { getMovieDetail, getSeriesDetail, type SeriesDetail } from "@movie-harbor/api-client";
@@ -7,7 +7,6 @@ import { PageHeading } from "../app/PageHeading";
 import { usePublicRequest } from "../app/usePublicRequest";
 import { orderedPlayableEpisodes, type OrderedEpisode } from "../series/ordering";
 import { EpisodePicker } from "./EpisodePicker";
-import { playbackPath } from "./playbackPath";
 import { getRecentEpisode, setRecentEpisode } from "./progressStore";
 import { VideoPlayer } from "./VideoPlayer";
 
@@ -25,7 +24,7 @@ export function MoviePlayerPage({ id, resume }: { id: string; resume?: boolean }
   if (state.status === "error") return <RequestError error={state.error} retry={retry} />;
   if (!state.data.video_url) return <NotFound />;
   return <section className="player-page">
-    <PageHeading title={state.data.name} backHref={`/movies/${encodeURIComponent(id)}`} backLabel="返回电影详情" />
+    <PageHeading title={state.data.name} backHref={detailPath({ kind: "movie", id })} backLabel="返回电影详情" />
     <div className="player-layout">
       <div>
         <VideoPlayer key={viewerId ?? "anonymous"} viewerId={viewerId} resume={resume} contentKey={`movie:${id}`} src={state.data.video_url} subtitleUrl={state.data.subtitle_url} title={`播放 ${state.data.name}`} />
@@ -92,7 +91,7 @@ function LoadedSeriesPlayer({ detail, episodeId, navigate, resume }: {
   };
   return <section className="player-page">
     <PageHeading title={`第 ${selected.number} 集 · ${selected.name}`} eyebrow={`${detail.name} · ${seasonDisplayName(selected.seasonNumber, detail.seasons.find((season) => season.id === selected.seasonId)?.name)}`}
-      backHref={`/series/${encodeURIComponent(detail.id)}`} backLabel="返回剧集详情" />
+      backHref={detailPath({ kind: "series", id: detail.id })} backLabel="返回剧集详情" />
     <div className="player-layout">
       <div>
         {/* 以单集身份重建播放器，浏览器随视频一起释放上一集的字幕轨。 */}

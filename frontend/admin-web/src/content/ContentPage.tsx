@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ApiError, bulkActionProblems, bulkUpdateAdminContent, normalizeError, type CaughtValue, downloadAdminContentExport, listAdminContent, listGenres, setMoviePrivacy, setSeriesPrivacy, transitionMovie, transitionSeries, type AdminBulkActionRequest, type AdminBulkProblem, type AdminContentPage, type GenreResponse } from "@movie-harbor/api-client";
-import { Button } from "@movie-harbor/ui";
+import { Button, pageCount } from "@movie-harbor/ui";
 import { useMounted } from "../app/useMounted";
 import { recoverForbiddenWrite } from "../auth/recoverForbiddenWrite";
 import { availableActions, type ContentAction, type ContentRow } from "./ActionButtons";
@@ -67,7 +67,7 @@ export function ContentPage({ state, setState, onExpired, onOpen }: {
     }).then((result) => {
       // 删除等操作可能缩短列表；先修正越界页码触发重载，再接收当前有效页。
       if (ignore) return;
-      const lastPage = Math.max(1, Math.ceil(result.total / result.size));
+      const lastPage = pageCount(result.total, result.size);
       if (state.page > lastPage) {
         setState((value) => ({ ...value, page: lastPage }));
         return;

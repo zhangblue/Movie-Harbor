@@ -1,10 +1,9 @@
-import { seasonDisplayName } from "@movie-harbor/ui";
+import { playbackPath, seasonDisplayName } from "@movie-harbor/ui";
 import { useCallback, useState } from "react";
 import { getSeriesDetail } from "@movie-harbor/api-client";
 import { Loading, RequestError } from "../app/RequestState";
 import { usePublicRequest } from "../app/usePublicRequest";
 import { DetailsLayout, durationLabel } from "./DetailsLayout";
-import { playbackPath } from "../player/playbackPath";
 import { orderEpisodes, orderSeasons } from "../series/ordering";
 
 // 由应用路由渲染剧集详情和按季排列的单集。

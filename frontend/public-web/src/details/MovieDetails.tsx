@@ -1,8 +1,8 @@
 import { useCallback } from "react";
 import { getMovieDetail } from "@movie-harbor/api-client";
+import { playbackPath } from "@movie-harbor/ui";
 import { Loading, RequestError } from "../app/RequestState";
 import { usePublicRequest } from "../app/usePublicRequest";
-import { playbackPath } from "../player/playbackPath";
 import { DetailsLayout } from "./DetailsLayout";
 
 // 由应用路由渲染电影详情并请求公开数据。
